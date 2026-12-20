@@ -7,7 +7,7 @@ Prerequisites: [`uv`](https://docs.astral.sh/uv/), Docker with the compose plugi
 
 ```bash
 git clone https://github.com/HoangMNguyen/pricepulse && cd pricepulse
-uv sync                    # Python 3.14 virtualenv with the dev group
+uv sync --locked           # Python 3.14 virtualenv with the dev group
 uv run pre-commit install  # ruff + terraform fmt on every commit
 cp .env.example .env
 make up migrate            # Postgres 16 on :5433 via compose, then alembic upgrade head
@@ -23,7 +23,7 @@ make test                  # unit + integration (needs `make up`)
 - Architectural changes come with an ADR in `docs/adr/NNNN-title.md` (Nygard template:
   Context / Decision / Consequences) and, when they change what runs where, an update to
   `docs/architecture.md`.
-- Adding a retailer follows the recipe in `docs/architecture.md` ("Adding a retailer").
+- Adding a retailer follows the recipe in `docs/retailers.md` ("Adding a retailer").
 
 ## Conventions
 
@@ -38,3 +38,33 @@ make test                  # unit + integration (needs `make up`)
   `integration` marker for tests that need Postgres.
 - Templates: no inline `<style>`, `<script>` or `on*=` handlers — the CSP has no
   `'unsafe-inline'`; page CSS/JS live in `src/pricepulse/api/static`.
+
+## Test selection and local troubleshooting
+
+Integration fixtures create and reset `pricepulse_test` on localhost:5433, including an
+Alembic downgrade/upgrade and table truncation. `TEST_DATABASE_URL` overrides the connection
+but must name a `*_test` database. Never point tests at application data.
+
+```bash
+uv run pytest -q tests/unit/test_classify.py
+uv run pytest -q tests/integration/test_ingest.py
+```
+
+- Connection refused on :5433: run `make up`, then inspect `docker compose ps` and
+  `docker compose logs db`. Integration tests need permission to create/reset their database.
+- Empty dashboard: migrate and ingest a retailer; source rows are created during ingestion.
+- Changed `.env` not reflected: restart the process; settings and the engine are cached.
+- AWS connection selected unexpectedly: inspect configuration precedence in
+  [configuration.md](configuration.md).
+
+## Local digest preview
+
+Save the processing result from a live scrape, then render the digest it would send:
+
+```bash
+uv run pricepulse run --source ikea > result.json
+uv run pricepulse notify --key-json result.json --dry-run
+```
+
+An empty digest result can be valid when no alerts meet the configured thresholds. The preview
+does not deliver mail.

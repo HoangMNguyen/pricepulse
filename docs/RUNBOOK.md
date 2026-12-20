@@ -1,51 +1,38 @@
 # Runbook
 
-All commands run from the repo root and assume `aws login` done, region `us-east-1`, and
+[Documentation home](../README.md#documentation) · [Deployment](deployment.md)
+
+All commands run from the repo root and assume AWS authentication, region `us-east-1`, and
 `NEON_API_KEY` exported. Terraform is always addressed with `-chdir=infra/envs/dev`.
 
 ```bash
-sql() { psql "$(terraform -chdir=infra/envs/dev output -raw migrator_database_url)" -Atc "$1"; }
+sql() { psql "$(terraform -chdir=infra/envs/dev output -raw migrator_database_url)" -v ON_ERROR_STOP=1 -Atc "$1"; }
 ```
 
 
 ## Credentials & connections
 
-Operator secrets live outside the repo in `~/.config/pricepulse/secrets.env` (mode 600):
-`AWS_PROFILE`/`AWS_REGION`, `TF_STATE_BUCKET`, `NEON_API_KEY`, `NEON_ORG_ID`, `NEON_PROJECT_ID`,
-`PORKBUN_API_KEY`, `PORKBUN_SECRET_KEY`. Load them before any command below:
+Use your deployment's AWS profile and export `NEON_API_KEY` before Terraform operations.
+Keep operator credentials outside the repository in a file readable only by its owner.
+Profile names, account IDs and DNS-provider credentials are deployment-specific.
 
 ```bash
-set -a; . ~/.config/pricepulse/secrets.env; set +a
-aws login --profile cci-deploy                   # browser device flow; sessions expire after hours
-aws sts get-caller-identity --query Account      # 471112846501
-curl -sS -H "Authorization: Bearer $NEON_API_KEY" https://console.neon.tech/api/v2/users/me | jq .email
+aws login --profile "$AWS_PROFILE"
+aws sts get-caller-identity
 ```
 
-GitHub Actions has the same three secrets it needs (`AWS_DEPLOY_ROLE_ARN`, `TF_STATE_BUCKET`,
-`NEON_API_KEY`); rotate with `gh secret set`.
-
-## DNS (Porkbun -> Route 53)
-
-`pricepulse.hoangmnguyen.com` is a Route 53 zone (Terraform) delegated by four NS records at
-Porkbun, created through the Porkbun API. The parent domain's other records are untouched.
-
-```bash
-auth="{\"apikey\":\"$PORKBUN_API_KEY\",\"secretapikey\":\"$PORKBUN_SECRET_KEY\"}"
-curl -sS -X POST https://api.porkbun.com/api/json/v3/dns/retrieve/hoangmnguyen.com -H 'content-type: application/json' -d "$auth" | jq '.records[] | {id,name,type,content}'
-# add one NS record (repeat per name server from `terraform -chdir=infra/envs/dev output name_servers`):
-curl -sS -X POST https://api.porkbun.com/api/json/v3/dns/create/hoangmnguyen.com -H 'content-type: application/json' \
-  -d "{\"apikey\":\"$PORKBUN_API_KEY\",\"secretapikey\":\"$PORKBUN_SECRET_KEY\",\"name\":\"pricepulse\",\"type\":\"NS\",\"content\":\"ns-297.awsdns-37.com\",\"ttl\":\"600\"}"
-# delete by id: POST .../dns/delete/hoangmnguyen.com/<id>
-```
-
-If the zone is ever recreated its name servers change: update the four NS records. Delegation
-check: `dig NS pricepulse.hoangmnguyen.com @1.1.1.1`.
+Confirm the returned account is the intended deployment before making changes. The SQL helper
+above uses the migrator role, which owns every object. GitHub secret setup
+and DNS delegation are covered in [deployment](deployment.md).
 
 ## Re-run a failed key
 
+Select a key from the query output and replace the example key in the invocation. The synchronous
+process call allows time for its 600-second Lambda timeout.
+
 ```bash
 sql "SELECT id, raw_object_key, status, started_at, error FROM ingestion_run WHERE status = 'failed' OR (status = 'running' AND started_at < now() - INTERVAL '10 minutes') ORDER BY id DESC LIMIT 5"
-aws lambda invoke --function-name pricepulse-dev-process --cli-binary-format raw-in-base64-out \
+aws lambda invoke --function-name pricepulse-dev-process --cli-read-timeout 630 --cli-binary-format raw-in-base64-out \
   --payload '{"raw_object_key":"raw/ikea/2026-09-04/130001-abcd1234.json.gz"}' /dev/stdout
 ```
 
@@ -55,21 +42,20 @@ already killed; the re-run reclaims it. Inside the lease the re-run fails with
 reprocessed. To force it: `sql "UPDATE ingestion_run SET status='failed' WHERE raw_object_key='…'"`
 first. Re-running an older key after a newer one is safe: chronology follows the payload's
 `observed_at`, not the run id. A run that parsed fewer than `MIN_PRODUCTS` products fails before
-writing anything (`SourceError: ... < MIN_PRODUCTS`): inspect the raw object before retrying.
+writing products or observations (`SourceError: ... < MIN_PRODUCTS`): inspect the raw object before retrying.
 
 ## Re-run a scrape now
 
+The asynchronous request returns before scraping completes. Follow logs to confirm completion.
+
 ```bash
-aws lambda invoke --function-name pricepulse-dev-scrape --cli-binary-format raw-in-base64-out --payload '{"source":"uniqlo"}' /dev/stdout
+aws lambda invoke --function-name pricepulse-dev-scrape --invocation-type Event --cli-binary-format raw-in-base64-out --payload '{"source":"uniqlo"}' /dev/stdout
 aws logs tail /aws/lambda/pricepulse-dev-process --since 10m --follow
 ```
 
-## Rotate the API key
-
-```bash
-terraform -chdir=infra/envs/dev taint random_password.api_key && terraform -chdir=infra/envs/dev apply
-terraform -chdir=infra/envs/dev output -raw api_key
-```
+Expected recovery result: the selected run becomes `succeeded` and current listings remain
+correct. Inspect process logs and the SQL status after invocation; an AWS CLI response alone
+is not proof of success. If it fails again, retain the error and raw key for diagnosis.
 
 ## Query the database
 
@@ -89,56 +75,17 @@ by `prune_price_partitions()`, which refuses `keep_months < 1`. By hand:
 A run whose summary refresh or prune failed is marked `failed` (the DML transaction is already
 committed); Lambda's automatic retry reclaims it and produces the same alerts. See "Re-run a failed key".
 
-## Watches
+## Leftovers of the removed watch feature
+
+The public price watch was removed ([ADR-0011](adr/0011-read-only-public-site.md)). Nothing
+writes `outbox/` or `backup/watch/` in the raw bucket any more; objects written before the
+removal expire through the bucket's lifecycle rules (7 and 35 days). Once both prefixes are
+empty the `expire-outbox` and `expire-backup` rules in `infra/envs/dev/storage.tf` can go.
 
 ```bash
-sql "SELECT email, product_id, confirmed_at, confirmation_sent_at FROM watch ORDER BY created_at DESC LIMIT 20"
-sql "DELETE FROM watch WHERE confirmed_at IS NULL AND confirmation_sent_at < now() - INTERVAL '30 days'"   # stale sign-ups
-aws s3 ls s3://$(terraform -chdir=infra/envs/dev output -raw raw_bucket)/outbox/watch_confirm/ --recursive | tail   # queued confirmations (7-day expiry)
-aws logs tail /aws/lambda/pricepulse-dev-mailer --since 1h --format short
+aws s3 ls s3://$(terraform -chdir=infra/envs/dev output -raw raw_bucket)/outbox/ --recursive | tail
+aws s3 ls s3://$(terraform -chdir=infra/envs/dev output -raw raw_bucket)/backup/ --recursive | tail
 ```
-
-Admin routes (`GET /v1/watches?email=`, `DELETE /v1/watches/{id}`) take `X-API-Key`; the key is
-`terraform -chdir=infra/envs/dev output -raw api_key`. Confirmation and unsubscribe links show a page on
-GET and act on POST; a one-click unsubscribe (RFC 8058) is a POST to `/watches/unsubscribe/<token>`.
-
-A confirmation that SES rejected (sandbox, unverified recipient) stays in the outbox; re-send it
-after fixing the cause:
-
-```bash
-aws lambda invoke --function-name pricepulse-dev-mailer --cli-binary-format raw-in-base64-out \
-  --payload '{"Records":[{"s3":{"object":{"key":"outbox/watch_confirm/<date>/<id>.json"}}}]}' /dev/stdout
-```
-
-## Watch backups and restore
-
-`watch` is the only table raw payloads cannot rebuild (emails, tokens, confirmations), and Neon
-keeps six hours of history. The `backup` Lambda dumps it daily at 14:00 UTC to
-`backup/watch/<YYYY-MM-DD>/<HHMMSS>.json.gz` in the raw bucket (35-day expiry); a failure lands
-on the alarms topic. Tested RPO: 24 h (one schedule interval); the dump also runs on demand.
-
-```bash
-aws lambda invoke --function-name pricepulse-dev-backup /dev/stdout                                 # {"key": ..., "watches": n}
-aws s3 ls s3://$(terraform -chdir=infra/envs/dev output -raw raw_bucket)/backup/watch/ --recursive | tail
-```
-
-Restore runs the CLI against the live database and bucket (`--dry-run` first: it only counts).
-The `migrator_database_url` output is psql-flavoured; the app needs the `+psycopg` driver prefix:
-
-```bash
-PRICEPULSE_ENV=dev \
-RAW_BUCKET=$(terraform -chdir=infra/envs/dev output -raw raw_bucket) \
-DATABASE_URL=$(terraform -chdir=infra/envs/dev output -raw migrator_database_url | sed 's#^postgresql://#postgresql+psycopg://#') \
-  uv run pricepulse restore-watches --key backup/watch/<YYYY-MM-DD>/<HHMMSS>.json.gz --dry-run
-```
-
-Rows are re-keyed on (retailer, external id, email), so a restore works after a product-id reset
-(fresh database + replayed raw payloads). Restored: email, threshold, token (existing unsubscribe
-links keep working), `created_at`, `confirmed_at`, `confirmation_sent_at`. Not restored: rows
-whose product is no longer in `product` (`skipped_missing_product` — replay the retailer's raw
-payloads first, then restore again), rows whose (product, email) already exists
-(`skipped_existing` — the live row wins, nothing is overwritten), watch ids, alerts and outbox
-state. Run the alembic migrations before restoring into an empty database.
 
 ## CDN
 
@@ -160,7 +107,7 @@ Re-send verification: `aws sesv2 create-email-identity --email-identity you@exam
 `pricepulse-dev-alarms` (SNS) receives Lambda error alarms, `no-scrape-<source>` (no scrape in
 24 h — the schedule or the scraper is broken), `low-products-<source>` (a run parsed fewer than the
 source's `min_products` — the adapter is probably broken), and `on_failure` invocation records from
-the asynchronously invoked functions (`scrape`, `process`, `notify`, `mailer`; JSON with
+the asynchronously invoked functions (`scrape`, `process`, `notify`; JSON with
 `requestContext.condition` and the error payload). Both metric alarms evaluate one
 24-hour period, so a bad datapoint keeps them in `ALARM` for up to a day; skipped (duplicate)
 runs emit no `ProductsSeen` datapoint on purpose. Sources, schedules and thresholds come from the
@@ -169,22 +116,56 @@ runs emit no `ProductsSeen` datapoint on purpose. Sources, schedules and thresho
 ## Database
 
 Neon console → project `pricepulse-dev` shows compute hours, storage and connections. Roles:
-`app_migrator` (owner, used by `migrate`), `app_rw` (process/api), `app_ro` (humans). Rotate an app
-password: `terraform -chdir=infra/envs/dev taint random_password.app_rw && terraform -chdir=infra/envs/dev apply && scripts/bootstrap_db.sh`.
+`app_migrator` (owner, used by `migrate`), `app_rw` (process), `app_ro` (api, and humans through
+`psql`). Rotate an app password:
+`terraform -chdir=infra/envs/dev plan -replace=random_password.app_rw -out=rotate.plan` (or
+`random_password.app_ro`), review and apply that plan, then run `scripts/bootstrap_db.sh`.
+Existing warm processes may retain the old URL; verify fresh connections and recycle affected
+functions if necessary.
+
+The API reads as `app_ro`. If uncached pages answer 500 and the `api` log shows
+`permission denied for table …` or `… for materialized view …`, the role lacks `SELECT` on that
+relation. Grant it as the migrator; tables created later are covered by the default privileges
+`scripts/bootstrap_db.sh` sets:
+
+```bash
+aws logs tail /aws/lambda/pricepulse-dev-api --since 15m --format short | grep -i "permission denied"
+sql "GRANT SELECT ON ALL TABLES IN SCHEMA public TO app_ro"
+```
 
 ## Terraform state lock
 
-An interrupted `apply` (killed process, lost session) leaves the S3 lock in place:
+An interrupted `apply` can leave an S3 lock. First confirm no apply is running, including
+GitHub Actions. Inspect the lock ID and set `LOCK_ID` to that value before unlocking:
 
 ```bash
 aws s3 cp s3://$TF_STATE_BUCKET/dev/terraform.tfstate.tflock - | jq -r .ID   # confirm nothing is running first
-terraform -chdir=infra/envs/dev force-unlock -force <id>
+terraform -chdir=infra/envs/dev force-unlock -force "$LOCK_ID"
 ```
 
 ## Tear down
 
-```bash
-aws s3 rm "s3://$(terraform -chdir=infra/envs/dev output -raw raw_bucket)" --recursive   # the raw bucket has no force_destroy
-terraform -chdir=infra/envs/dev destroy      # includes the Neon project
-terraform -chdir=infra/bootstrap destroy     # separate state: delete the state bucket's objects first
-```
+This is deliberate decommissioning, not deployment recovery. Prerequisites: confirm the AWS
+account and Neon project, stop scheduled/deployment activity, and retain required raw payloads
+and Terraform state outside resources being deleted.
+
+1. Inspect `infra/envs/dev/database.tf`: `neon_project.main` has `prevent_destroy = true`.
+   A normal destroy is blocked. Remove that guard only as part of the reviewed decommissioning
+   change when permanent database deletion is intended.
+2. Empty the raw bucket only after retaining required data. It has no `force_destroy` setting.
+3. Plan destruction, review every resource, then apply the saved plan:
+
+   ```bash
+   terraform -chdir=infra/envs/dev plan -destroy -out=destroy.plan
+   terraform -chdir=infra/envs/dev apply destroy.plan
+   ```
+
+4. Remove the bootstrap stack, which holds only the permissions boundary, after environment
+   teardown succeeds: `terraform -chdir=infra/bootstrap destroy`, initialised against the same
+   state bucket. The state bucket and the GitHub OIDC provider belong to the account foundations
+   stack and are shared with other projects in the account; leave them in place.
+5. Remove obsolete DNS delegation at the parent provider. Confirm the intended resources are
+   gone and no schedules or CI jobs will recreate them.
+
+If a deletion fails, inspect the remaining resources and state before continuing. Do not remove
+state entries merely to hide a failed deletion.
