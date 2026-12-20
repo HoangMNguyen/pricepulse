@@ -31,6 +31,8 @@ bucket for storage work. Operator commands that use `DATABASE_URL_SSM` must clea
 | `USER_AGENT` | `pricepulse/0.1` | Retailer HTTP client identification. |
 | `RUN_LEASE_S` | `600` | Claim expiry; must match the process Lambda timeout. |
 | `MIN_PRODUCTS` | `{}` | JSON mapping of retailer code to minimum parsed products; Terraform supplies deployment floors. |
+| `IKEA_ZIP` | Unset | 5-digit ZIP code whose IKEA home-delivery status the scraper records. It is shown on the site. |
+| `IKEA_STORES` | Empty list | Comma-separated IKEA store codes (at most 80) whose stock the scraper records; each adds one request per product page to a run (6 on 2026-12-20). |
 | `RETENTION_MONTHS` | `13` | Observation partitions retained after ingestion. |
 | `ALERT_RECIPIENTS` | Empty list | Comma-separated digest recipients. |
 | `ALERT_MIN_DISCOUNT_PCT` | `20` | Threshold, in percent, for new-deal and price-drop alerts. |
@@ -53,7 +55,12 @@ bucket for storage work. Operator commands that use `DATABASE_URL_SSM` must clea
 [variables.tf](../infra/envs/dev/variables.tf) defines deployment inputs; [functions.tf](../infra/envs/dev/functions.tf)
 wires runtime values into Lambdas. Required inputs include `neon_org_id`, `ses_sender` and
 `alert_recipients`. Set `github_repo` to the repository allowed to deploy. Domain configuration
-uses `domain_name`, `hosted_zone_id`, `www_alias` and `domain_attached`.
+uses `domain_name`, `hosted_zone_id`, `www_alias` and `domain_attached`. `ikea_zip` and
+`ikea_stores` become the scrape function's `IKEA_ZIP` and `IKEA_STORES`; leave both unset to
+fetch no stock. Store codes are IKEA's own store numbers (211 is Conshohocken, PA), kept as
+text because some start with a zero. `dev.auto.tfvars` lists the 62 US stores that answered
+on 2026-12-20. The adapter takes a store's name from IKEA's answer, and the `scrape` log warns
+about a code IKEA did not answer for.
 
 Keep credentials out of tracked files. Terraform state contains database credentials; protect
 the state bucket.

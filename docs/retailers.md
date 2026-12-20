@@ -24,12 +24,46 @@ can change; validate changes against source, saved fixtures and current access r
   out in every colour has no name and is skipped. A pair whose l2s call fails after retries is
   logged and skipped (the product keeps list-level variants); `robots.txt` allows the path but
   disallows `storeId=`, which is never sent.
-- **IKEA last chance and in-store offers.** The offers filter only lists Family prices;
-  discontinued "while supply lasts" items come from `f-last-chance=true`. That endpoint has no
-  offset parameter and its `max` under-reports, so the set is fetched as the union of up to four
-  sort orders at the maximum page size (`size=1000`) and de-duplicated per
-  `itemNo`. `badge.type == IN_STORE_OFFER_ONLY` is the only location-bound signal in the public
-  API (no store id) and maps to the `in_store_only` label.
+- **IKEA last chance and in-store labels.** The offers filter lists the current offer tags
+  (Family prices; on 2026-12-20 also discontinued items); "while supply lasts" items come from
+  `f-last-chance=true`. That endpoint has no offset parameter and its `max` under-reports, so
+  the set is fetched as the union of up to four sort orders at the maximum page size
+  (`size=1000`) and de-duplicated per `itemNo`. A product with `onlineSellable: false` is kept
+  and labelled `in_store_only`: IKEA does not sell it online (56 of 2,718 products on
+  2026-12-20). `badge.type == IN_STORE_OFFER_ONLY` maps to `in_store_offer`: the offer price
+  applies in stores, which says nothing about where the product is stocked.
+- **IKEA stock per place.** Off unless `IKEA_ZIP` or `IKEA_STORES` is set. The search pages
+  carry a per-product `availability` when the request has `zip` (home delivery to that ZIP
+  code) and `store` (stock at that store), one store per request. So the adapter asks every
+  product page again once per configured store, three stores at a time, skipping a page whose
+  products the pass has already covered: six requests per store on 2026-12-20, when the price
+  pages took seven and all 62 configured stores answered (379 requests in about five minutes).
+  A stock response is not stored (a page is about 5 MB). The payload's `stock` keeps the ZIP
+  code, per item number the delivery entry once as `[status, text]`, and per store that
+  answered its code, its name and each item's entry as `[status, prefix, suffix]`. A field
+  that is not text is kept as null, and an entry without a text status, or a store entry
+  without a store name, is left out. A response that is not a product page fails that store's
+  pass like a failed request, so an answer of an unexpected shape or type costs a run that
+  store's stock, not its prices. Three inputs are accepted as they are, because a price page
+  with the same content fails a run the same way: text PostgreSQL cannot store (a NUL
+  character, a lone surrogate) and a body nested too deeply to decode.
+  `parse` maps IKEA's statuses to `in_stock`, `low`, `limited` (delivery with a condition, such
+  as "orders over 50 lbs"), `order` (order at the store for delivery), `out` and `not_sold`,
+  and keeps IKEA's sentence as the note; a status it does not know is skipped and logged. The
+  "In stock at" filter accepts `in_stock`, `low` and `limited`.
+  What this can say is bounded by what was asked: one ZIP code and the configured stores (at
+  most 80). A store that is not configured is unknown, never "out of stock", and so is a
+  product IKEA returned no store entry for (21 of 2,718 products had none at any store on
+  2026-12-20). A failed stock request does not cost a run its prices: a store whose pass
+  fails after its retries is left out with a warning, and after three such stores, or ten
+  minutes (`STOCK_BUDGET_S`), the stage stops asking and keeps what it has. A store left out
+  shows no stock until the next run. A store code IKEA does not know is answered without
+  store entries, which is logged. IKEA publishes no list of store codes on the hosts this adapter
+  may use: the configured codes come from a community-maintained list and were each checked
+  against IKEA's own answer on 2026-12-20, when 62 of the 63 known US codes answered (716,
+  Gaithersburg MD, returned nothing). IKEA's availability API (`api.ingka.ikea.com`: every
+  store, with quantities) is robots-disallowed and not used. UNIQLO has no counterpart: its
+  store lookup needs `storeId=`.
 - **IKEA subtitles.** Many IKEA rows share a name (one bookcase in several colours and sizes),
   so the adapter stores `validDesignText` and `itemMeasureReferenceText` as the product's
   `subtitle` (`white, 14 1/8x27 1/2 "`). UNIQLO sets none: its colours and sizes are in `variants`.
@@ -48,8 +82,9 @@ can change; validate changes against source, saved fixtures and current access r
 Retailers share a source contract, but adding one also requires registration, fixtures, tests
 and deployment configuration.
 
-1. **Adapter.** Add `src/pricepulse/sources/<code>.py` implementing `fetch(self, client)`,
-   `parse(self, raw)` and `image_url(self, url, width)` (the CDN's URL for an image at least
+1. **Adapter.** Add `src/pricepulse/sources/<code>.py` implementing
+   `fetch(self, client, settings)`, `parse(self, raw)` and
+   `image_url(self, url, width)` (the CDN's URL for an image at least
    `width` pixels wide; return `url` unchanged when the CDN cannot resize) plus the metadata the
    rest of the system reads: `code`, `name`, `base_url`
    and `layout` (`"list_price"` when the retailer publishes list prices and offer windows,

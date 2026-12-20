@@ -1,6 +1,6 @@
 # ADR-0007: Data access etiquette — robots.txt, rate limits, minimal footprint
 
-Status: recorded decision · Documentation reviewed: 2026-09-07
+Status: recorded decision; amended 2026-12-20 (last section) · Documentation reviewed: 2026-09-07
 
 [Decision index](README.md) · [Current architecture](../architecture.md)
 
@@ -32,3 +32,29 @@ non-commercial price tracking.
   change isolated primarily to the adapter and its fixtures/tests.
 - UNIQLO's per-SKU stock stage is the run's cost: ~6 minutes of a 15-minute `scrape` timeout,
   which caps the catalog this design can cover at roughly 5,000 pairs per retailer per run.
+
+## Amendment, 2026-12-20: IKEA stock per place
+
+The text above is the decision as first recorded. Its rules stand; this is what they now cover.
+
+- **The IKEA adapter may ask its product pages again, once per configured store.** With `zip`
+  and `store` in the request, the same search endpoint returns IKEA's home-delivery status for
+  that ZIP code and its stock at that store ([retailer notes](../retailers.md)). The search
+  host's `robots.txt` still allows everything, and the pause after each request and the retry
+  policy are unchanged.
+- **Every US store is asked, three at a time.** The first draft of this amendment capped the
+  list at eight stores and recorded asking every US store as not light. The owner reversed
+  that the same day: stock is only useful for the stores a visitor can reach, and those differ
+  per visitor. On 2026-12-20 a run made 7 requests for prices and 372 for 62 stores, in about
+  five minutes. That is fewer requests than UNIQLO's daily ~1,320, but each answer is a page of
+  about 5 MB: some 1.9 GB of JSON a day, 54 times the requests of the price pages alone. This
+  is the heaviest thing PricePulse asks of a retailer, and it is accepted as such. What bounds
+  it: at most 80 stores, three requests in flight, ten minutes for the whole stage, and
+  stopping after three failed stores instead of retrying through the list.
+- **The stock responses are not stored.** A page is about 5 MB and a run fetches about 370 of
+  them, so the raw payload keeps one delivery status per product and one status per product
+  and store. The price pages are still stored whole.
+- **One more thing is stored per product and place:** IKEA's status and its sentence for it.
+  The ZIP code is one configured reference point, not a visitor's.
+- **`api.ingka.ikea.com` stays unused.** It answers for every store at once, with quantities,
+  but its `robots.txt` disallows everything.

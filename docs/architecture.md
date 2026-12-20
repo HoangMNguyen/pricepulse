@@ -13,7 +13,11 @@
    (productId, priceGroup) — ~1,300, tagged `role: l2s` — over 3 worker threads).
    Every response is stored verbatim as `raw/<source>/<YYYY-MM-DD>/<HHMMSS>-<id>.json.gz` in the
    raw bucket. IKEA's discovery request is tagged `role: index` and skipped by `parse()`; its
-   last-chance pages are tagged `role: last_chance` and parsed like offer pages.
+   last-chance pages are tagged `role: last_chance` and parsed like offer pages. With `IKEA_ZIP`
+   or `IKEA_STORES` set, IKEA's product pages are asked again once per store for stock, three
+   stores at a time; those responses are the exception to "verbatim": the payload's `stock`
+   keeps one delivery status per product and one status per product and store (see
+   [retailers.md](retailers.md)).
 3. **Process.** The S3 `ObjectCreated` event invokes `process`, which:
    - upserts the adapter's `source` row (`ensure_source`: code, name, base URL) and claims the key
      in `ingestion_run` (`ON CONFLICT ... WHERE status='failed' OR running past RUN_LEASE_S`) —
@@ -27,7 +31,9 @@
      observation and 90-day peak per product **older than the payload's `fetched_at`**, inserts
      `price_observation` rows (`ON CONFLICT DO NOTHING`), classifies alerts (`price_drop` fires
      when the price fell since the previous observation, sized against the peak), records them
-     in `alert`, marks the run `succeeded` — all in one transaction;
+     in `alert`, rewrites the source's `product_stock` rows with the payload's stock per place
+     and counts them per place into `stock_place`,
+     marks the run `succeeded` — all in one transaction;
    - refreshes `product_price_summary` concurrently and prunes partitions older than
      `RETENTION_MONTHS` (autocommit, outside the transaction but inside the same failure boundary:
      an error here marks the run `failed` too);
@@ -57,12 +63,16 @@
    `/health` and `/v1/runs*` bypass the cache. Every listing read hits
    the materialized summary filtered on `is_current`; sort keys are index-served and pagination
    is a sort-bound keyset cursor. Product pages and history stay reachable for delisted items.
+   A listed deal carries its delivery status, the stock at the places asked for with
+   `stock=<place>` and how many stores have it, read from `product_stock` by primary key;
+   `stock=<place>` also keeps only the deals in stock at any of those places. A product
+   carries every place.
 
 ## Functions
 
 | Function | Trigger | DB user | Memory / timeout | Notes |
 | --- | --- | --- | --- | --- |
-| scrape | EventBridge Scheduler | — | 512 MB / 900 s | `on_failure` → SNS; UNIQLO runs ~6–7 min |
+| scrape | EventBridge Scheduler | — | 2048 MB / 900 s | `on_failure` → SNS; UNIQLO runs ~6–7 min; IKEA with every store ~5 min on a development machine, its stock stage stops itself after 10 min. The memory is for the CPU it brings |
 | process | S3 ObjectCreated | app_rw | 1024 MB / 600 s | `on_success` → notify, `on_failure` → SNS; claims serialize duplicate keys, not different runs |
 | notify | Lambda Destination | — | 256 MB / 60 s | SES sandbox: recipients must be verified; invalidates CloudFront; `on_failure` → SNS |
 | api | API Gateway HTTP API | app_ro | 1024 MB / 29 s | GET routes only, each in a `READ ONLY` transaction |
@@ -114,12 +124,30 @@ Money uses `Decimal`/`NUMERIC`, with percentages rounded to one decimal place.
   only when per-SKU stock was fetched (UNIQLO); without it every listed size is `in_stock`.
   NULL when the retailer exposes none (IKEA). The deals `size=` filter is jsonb containment on
   `{"sizes": [{"name", "in_stock": true}]}`; `labels JSONB` is the list of availability markers
-  (`last_chance`, `in_store_only`, `xl_store_only`, `online_only`, `select_variants`,
-  `coming_soon`; vocabulary in `domain/models.py`). Both are current-state columns overwritten by
-  every upsert, like `name` and `image_url`, and are read through a PK join from the summary —
+  (`last_chance`, `in_store_only`, `in_store_offer`, `xl_store_only`, `online_only`,
+  `select_variants`, `coming_soon`; vocabulary in `domain/models.py`). Both are current-state
+  columns overwritten by every upsert, like `name` and `image_url`, and are read through a PK
+  join from the summary —
   they are not part of the materialized view or of `price_observation`. `subtitle` (since 0010)
   is the retailer's variant text (IKEA: design and measurements, `white, 14 1/8x27 1/2 "`), NULL
   when the retailer has none; it tells apart rows that share a name and is searched with it.
+- `product_stock` (since 0011) — what a retailer said about a product at a place, PK
+  `(product_id, place)`: `place` is `delivery` (home delivery; `place_name` is the ZIP code
+  asked about) or the retailer's store code (`place_name` is the store's name), `status` one of
+  `in_stock`, `low`, `limited`, `order`, `out`, `not_sold`, `note` the retailer's own sentence,
+  `checked_at` the payload's `fetched_at`. It mirrors the newest payload per source and keeps
+  no history: each run upserts its own rows and then deletes the source's older ones, and a
+  payload older than the source's newest succeeded run writes none. Every run therefore
+  updates every row (about 169,000 with 62 stores), so the table's pages are left half empty
+  (`fillfactor = 50`): the new version fits beside the old one, the index is left alone and
+  the table stays its size without waiting for a vacuum. Reads also count a row only for a
+  current product and only when `checked_at` is not older than the product's latest
+  observation, so a place without an answer in the last run is unknown rather than stale. A
+  place nobody asked about has no row. Only IKEA fills it, when stock places are configured.
+- `stock_place` (since 0011) — per source the places of its latest stock, PK
+  `(source_id, place)`, with the place's name and how many products are in stock there.
+  Ingestion rewrites it from `product_stock` in the same transaction; the "In stock at"
+  filter lists its options from it without scanning the stock rows.
 - `ingestion_run` — one row per raw object key (`UNIQUE`), status machine `running → succeeded | failed`;
   `observed_at` is the payload's `fetched_at` and defines run chronology (ids only reflect
   processing order).
@@ -167,6 +195,9 @@ See [retailer adapters](retailers.md) for coverage, price groups and stock repre
 | Neon project replaced by a plan | `prevent_destroy` on `neon_project.main`; every table can be rebuilt by replaying raw payloads, which cover the last 365 days, so only older price history would be lost |
 | `api` cannot read a relation (`permission denied` for `app_ro`) | uncached requests answer 500; grant as the migrator ([runbook](RUNBOOK.md#database)) |
 | Product sells out (per-SKU stock known, no size in stock) | hidden from the default deals list; `include_sold_out=true` shows it; the product page and history stay reachable |
+| An IKEA stock request fails after its retries | that store is left out with a warning in the `scrape` log and the run keeps its prices; the store shows no stock until the next run |
+| IKEA keeps failing, or answers slowly | after three failed stores, or ten minutes, the stock stage stops asking (`stopped early` in the `scrape` log) and stores what it has, so the payload is written inside the function's timeout |
+| `IKEA_STORES` names a code IKEA does not know | IKEA answers without store entries: a warning in the `scrape` log, and that store never appears on the site |
 
 ## Adding a retailer
 

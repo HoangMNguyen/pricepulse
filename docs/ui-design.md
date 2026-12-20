@@ -28,20 +28,27 @@ page is `noindex`.
 (see [pricing semantics](architecture.md#pricing-semantics)). Top to bottom:
 
 1. Page head: `<h1>Current deals</h1>` and the retailer switcher (`role="tablist"`, pills with a
-   brand dot; the current one has `aria-selected="true"`). Switching drops `category`, `size` and
-   `cursor` and keeps the other filters.
+   brand dot; the current one has `aria-selected="true"`). Switching drops `category`, `size`,
+   `stock` and `cursor` and keeps the other filters.
 2. Toolbar (`<form id="filters">`, one row on desktop): search (300 ms debounce), category (this
-   retailer's categories only), "Dropped within" (7, 14 or 30 days, or any time), "My sizes",
-   sort, and a "More filters" button that reveals label, min % off, min $, max $ and the
-   "Retailer sale", "On sale" and "Include sold out" chips. "My sizes" appears only when the
+   retailer's categories only), "Dropped within" (7, 14 or 30 days, or any time), "My sizes"
+   and "In stock at" where the retailer has them, sort, and a "More filters" button that
+   reveals label, min % off, min $, max $ and the "Retailer sale", "On sale" and "Include sold
+   out" chips. "My sizes" appears only when the
    retailer has in-stock sizes: a `<details>` panel of checkboxes with product counts, grouped
    as Clothing, Waist, Shoes & socks, Kids, Baby, Bras, One size, Other
    (`domain/sizes.py`), limited to the selected category; a product matches when any ticked size
-   is in stock.
+   is in stock. "In stock at" appears only when the retailer's last run recorded stock per
+   place (IKEA with stock places configured): the same kind of panel, one checkbox per place
+   with the number of products in stock there, "Delivery" (the ZIP code) first and then the
+   stores under their state (`domain/places.py`). It hangs from the toolbar's right edge,
+   scrolls, and on a phone opens inside the filters. A product matches when it is in stock at
+   any ticked place.
    Every change re-renders `#deals-wrap` via htmx (`hx-select`, `hx-push-url`) so every view is a
    shareable URL; without JS the form submits as a normal GET. A hidden `source` input pins the
    filters to the current retailer. Defaults stay out of the URL: the 14-day window, 0 % off and
-   blank inputs are omitted, `dropped_within=all` means no window, and sizes repeat as `size=`.
+   blank inputs are omitted, `dropped_within=all` means no window, and sizes and places repeat
+   as `size=` and `stock=` (`delivery` or a store code).
 3. Active filters (`#active-filters`): one removable chip per filter, the default window
    included ("Dropped: last 14 days ×"), and "Clear all" once anything else is set.
 4. Results head: the summary line (`#summary`, `aria-live="polite"`: products, on sale, last
@@ -49,9 +56,16 @@ page is `noindex`.
    "show all" link, current sort label) and the image-size control.
 5. Results table. Layout follows the adapter: `list_price` (IKEA: Now / Was / Off / Save /
    Dropped / Until) or `history` (UNIQLO: Now / Usual / 90-day low / Off / Save / Dropped). The
-   name cell carries the subtitle, category, a colours and sizes line, and badges (new, ends in
-   N days, availability labels, retailer tag). "Dropped" says what happened to the price and
-   when: "↓ from $X", "newly discounted", "back on offer", "↑ from $X", "same price since …" or
+   name cell carries the subtitle, category, a colours and sizes line, badges (new, ends in
+   N days, availability labels, retailer tag) and, when stock per place is known, a mark for
+   "Delivery" and for each store ticked under "In stock at": its short name behind a green dot
+   (in stock), an amber diamond (running low, delivery with a condition, order at the store)
+   or a hollow dot with the name struck (out of stock, not sold there). The retailer's own
+   sentence is the tooltip and the status is repeated for screen readers. After the marks,
+   "in stock at N of M stores" counts every store checked and links to the product's stock
+   list. A row never lists every store: with all of IKEA's that would be 62 marks.
+   "Dropped" says what happened to the price and when:
+   "↓ from $X", "newly discounted", "back on offer", "↑ from $X", "same price since …" or
    "same price for 90+ days", plus a "repeat offer" badge when the same price was seen in the
    45 days before the drop. Sortable headers are plain links to `/?…&sort=<key>` with htmx
    attributes, so they work with or without JS and after any swap; "Now" toggles
@@ -64,17 +78,25 @@ At 720px and below the toolbar shows search and sort with a "Filters (n)" button
 rest, and each row becomes a block: thumbnail, name lines, then now / was / % off and the drop
 line. Save, 90-day low and Until are hidden there.
 
-Ticked sizes are remembered per retailer in `localStorage` (`pp.sizes.<code>`). Links to a
-retailer (`a[data-retailer]`: tabs, home cards, "See all") get them appended, and a "Use my
-sizes: …" button offers them when none is selected.
+Ticked sizes and places are remembered per retailer in `localStorage` (`pp.sizes.<code>`,
+`pp.stock.<code>`). Links to a retailer (`a[data-retailer]`: tabs, home cards, "See all") get
+them appended, and a "Use my sizes: …" or "Use my places: …" button offers them when none is
+selected.
 
 **Product page `/products/{id}`** — retailer chip, "no longer listed" badge when not current,
 name, subtitle, category, retailer link; hero image (fixed 360px box, contained) beside price,
 discount and a facts line (`#price-facts`): the same drop text as the table, "lowest in 90 days"
 when it is, and what the percentage is measured against (the retailer's list price or the usual
 price). Below it: list price, offer end, retailer tag, usual price and range over 90 days, how
-many checks are on record and when the last one was. Variants (UNIQLO): colour swatches are
-`<button class="swatch">` in a `role="group"`; clicking one (in-page, no navigation) sets
+many checks are on record and when the last one was, then "Stock" when it is known (`#stock`):
+the retailer's own sentence for delivery with its ZIP code, "In stock at N of M stores", the
+stores that have it by state with the same marks as the table, the other stores folded into
+"N other stores" with the retailer's sentence each, and a line saying a store that is not
+listed was not checked. `app.js` adds a "Your stores" line above the count for the stores
+remembered from "In stock at" (`#my-stores`; the page itself is the same for everyone and
+stays cacheable). On a phone the block takes the full width under its label. Variants
+(UNIQLO): colour swatches are `<button class="swatch">` in a `role="group"`; clicking one
+(in-page, no navigation) sets
 `aria-pressed`, swaps the hero to that colour's image, writes "GRAY · 3 of 7 sizes" to
 `#colour-name` (`aria-live`) and re-marks the `#sizes` chips — every size is listed, sold-out
 ones are `.chip.out` (dimmed, struck, `aria-disabled`, title "Sold out"). "Buy this colour ↗"
