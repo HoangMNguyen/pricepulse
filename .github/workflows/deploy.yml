@@ -20,7 +20,7 @@ env:
 
 jobs:
   # Builds the artifacts and publishes a human-readable plan to the run summary. Terraform prints
-  # `(sensitive value)` for the API key and database URLs, so nothing secret reaches the summary.
+  # `(sensitive value)` for the database URLs, so nothing secret reaches the summary.
   #
   # Trust: `workflow_run` fires for ci runs from pull requests too, including forks, and the
   # `branches` filter only matches the head branch name. Deploy only when ci succeeded for a push
