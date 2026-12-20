@@ -106,6 +106,9 @@ class UniqloSource:
                     seen[snapshot.external_id] = replace(existing, category="UNISEX")
         return list(seen.values())
 
+    def image_url(self, url: str, width: int) -> str:
+        return url if "?" in url else f"{url}?width={width}"
+
 
 def _fetch_l2s(client: httpx.Client, pair: Pair) -> dict[str, Any] | None:
     product_id, price_group = pair

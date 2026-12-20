@@ -64,6 +64,20 @@ def test_ikea_parse_maps_fields() -> None:
     assert s.url.startswith("https://www.ikea.com/us/en/p/")
     assert s.name and s.category
     assert s.variants is None and s.labels == ()
+    assert s.subtitle == 'white, 14 1/8x27 1/2 "'
+    assert snaps["00434277"].subtitle == "black"  # no measurements: design text only
+
+
+def test_image_url_asks_the_retailer_cdn_for_the_display_width() -> None:
+    ikea, uniqlo = IkeaSource(), UniqloSource()
+    assert ikea.image_url("https://www.ikea.com/a_s5.jpg", 320).endswith("/a_s5.jpg?f=xxs")
+    assert ikea.image_url("https://www.ikea.com/a_s5.jpg", 720).endswith("/a_s5.jpg?f=l")
+    assert ikea.image_url("https://www.ikea.com/a_s5.jpg", 2000).endswith("?f=l")  # the largest
+    assert uniqlo.image_url("https://image.uniqlo.com/a.jpg", 320).endswith("/a.jpg?width=320")
+    for source in (ikea, uniqlo):  # a URL that already carries a query string is left alone
+        assert source.image_url("https://img.example/a.jpg?v=2", 320) == (
+            "https://img.example/a.jpg?v=2"
+        )
 
 
 def test_ikea_parse_labels_and_price_tag() -> None:
@@ -153,6 +167,7 @@ def test_uniqlo_parse_flagged_item_has_no_list_price() -> None:
     assert flagged.labels == ("select_variants",)
     plain = snaps["E484610-000"]
     assert plain.retailer_sale_flag is False and plain.retailer_tag is None
+    assert plain.subtitle is None
     assert plain.url == "https://www.uniqlo.com/us/en/products/E484610-000/00"
 
 

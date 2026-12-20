@@ -27,6 +27,8 @@ from pricepulse.sources.http import get_json
 BASE = "https://sik.search.blue.cdtapps.com/us/en/search-result-page"
 PAGE_SIZE = 1000  # server maximum
 LAST_CHANCE_SORTS = ("PRICE_LOW_TO_HIGH", "PRICE_HIGH_TO_LOW", "NEWEST", "RELEVANCE")
+# The image CDN's `?f=` codes and the width in pixels each one serves, smallest first.
+IMAGE_SIZES = (("xxxs", 300), ("xxs", 400), ("xs", 500), ("s", 600), ("m", 700), ("l", 750))
 
 
 def _filter_values(body: dict[str, Any], filter_id: str) -> list[str]:
@@ -111,6 +113,12 @@ class IkeaSource:
                     seen[snapshot.external_id] = replace(existing, labels=merged)
         return list(seen.values())
 
+    def image_url(self, url: str, width: int) -> str:
+        if "?" in url:
+            return url
+        code = next((c for c, px in IMAGE_SIZES if px >= width), IMAGE_SIZES[-1][0])
+        return f"{url}?f={code}"
+
 
 def _money(part: dict[str, Any] | None) -> Decimal | None:
     """Rebuild a Decimal from IKEA's display parts; `wholeNumber` may carry thousands
@@ -139,6 +147,11 @@ def _labels(p: dict[str, Any], sales: dict[str, Any]) -> tuple[str, ...]:
     return tuple(labels)
 
 
+def _subtitle(p: dict[str, Any]) -> str | None:
+    parts = [str(p.get(k) or "").strip() for k in ("validDesignText", "itemMeasureReferenceText")]
+    return ", ".join(part for part in parts if part) or None
+
+
 def _to_snapshot(p: dict[str, Any]) -> ProductSnapshot | None:
     if p.get("onlineSellable") is False:
         return None
@@ -160,4 +173,5 @@ def _to_snapshot(p: dict[str, Any]) -> ProductSnapshot | None:
         retailer_tag=tag,
         valid_to=date.fromisoformat(valid_to) if valid_to else None,
         labels=_labels(p, sales),
+        subtitle=_subtitle(p),
     )

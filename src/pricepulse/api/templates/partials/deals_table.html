@@ -1,12 +1,18 @@
+{# `sortable=False` (the cross-retailer search page) renders plain headers: no sort links, no htmx. #}
+{% set sortable = sortable|default(true) %}
 {% macro th(label, sort, alt=None, num=False) -%}
+{%- if not sortable -%}
+<th{% if num %} class="num"{% endif %}>{{ label }}</th>
+{%- else -%}
 {%- set active = params.sort == sort or (alt and params.sort == alt) -%}
-{%- set desc = params.sort in ('discount', 'savings', 'price_desc', 'newest') -%}
+{%- set desc = params.sort in ('discount', 'savings', 'price_desc', 'newest', 'recent_drop') -%}
 {%- set target = alt if (alt and params.sort == sort) else sort -%}
 <th{% if num %} class="num"{% endif %}{% if active %} aria-sort="{{ 'descending' if desc else 'ascending' }}"{% endif %}><a class="sort{% if active %} active{% endif %}" href="/?{{ qs(params, sort=target, cursor=None) }}" hx-get="/?{{ qs(params, sort=target, cursor=None) }}">{{ label }}{% if active %}<span class="ind" aria-hidden="true">{{ '▼' if desc else '▲' }}</span>{% endif %}</a></th>
+{%- endif -%}
 {%- endmacro %}
 <section id="deals-{{ source }}" data-sort="{{ params.sort }}">
   <table class="deals">
-    <thead hx-select="#deals-wrap > *" hx-target="#deals-wrap" hx-swap="innerHTML" hx-push-url="true" hx-indicator="#deals-wrap">
+    <thead{% if sortable %} hx-select="#deals-wrap > *" hx-target="#deals-wrap" hx-swap="innerHTML" hx-push-url="true" hx-indicator="#deals-wrap"{% endif %}>
       <tr>
         <th class="img"><span class="sr-only">Image</span></th>
         {{ th('Product', 'name') }}
@@ -15,18 +21,18 @@
         <th class="num">Was</th>
         {{ th('Off', 'discount', num=True) }}
         {{ th('Save', 'savings', num=True) }}
-        <th>Tag</th>
+        {{ th('Dropped', 'recent_drop') }}
         {{ th('Until', 'ending_soon') }}
         {% else %}
         <th class="num" title="Typical price over the last 90 days">Usual</th>
         <th class="num">90-day low</th>
         {{ th('Off', 'discount', num=True) }}
         {{ th('Save', 'savings', num=True) }}
-        <th>Sale</th>
+        {{ th('Dropped', 'recent_drop') }}
         {% endif %}
       </tr>
     </thead>
-    <tbody id="deals-rows">
+    <tbody{% if sortable %} id="deals-rows"{% endif %}>
       {% include "partials/deals_rows.html" %}
     </tbody>
   </table>

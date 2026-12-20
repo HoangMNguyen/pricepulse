@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Search: {{ q }} · PricePulse{% endblock %}
+{% block head %}
+  <meta name="robots" content="noindex">
+{% endblock %}
+{% block content %}
+<header class="page-head landing-head">
+  <h1>Search</h1>
+</header>
+
+<form id="site-search" class="search" method="get" action="/">
+  <input type="search" name="q" maxlength="100" required placeholder="Search IKEA and UNIQLO" aria-label="Search IKEA and UNIQLO" value="{{ q }}">
+  <button type="submit">Search</button>
+</form>
+
+{# The first matches per retailer, among all its deals (no "dropped within" window here). #}
+{% for code, r in results.items() %}
+<section class="found">
+  <h2><i class="dot {{ code }}" aria-hidden="true"></i>{{ names[code] }} · {{ r.total }} match{{ 'es' if r.total != 1 }}</h2>
+  {% if r.total == 0 %}
+  <p class="fine">No matches.</p>
+  {% else %}
+  {% with source=code, layout=r.layout, items=r.rows, params=r.params, next_cursor=None, sortable=False, window=None, total_all=r.total %}
+  {% include "partials/deals_table.html" %}
+  {% endwith %}
+  <a data-retailer="{{ code }}" href="/?{{ qs(r.params) }}">See all {{ r.total }} in {{ names[code] }} →</a>
+  {% endif %}
+</section>
+{% endfor %}
+{% endblock %}

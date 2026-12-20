@@ -3,12 +3,6 @@
 {% macro line(a) %}- {{ a.name }} — ${{ '%.2f' % a.new_price }}{% if a.old_price %} (was ${{ '%.2f' % a.old_price }}, -{{ a.discount_pct }}%){% endif %}
   {{ a.url }}
 {% endmacro %}
-{% if d.watch_hits %}
-WATCHED ITEMS DROPPED ({{ d.watch_hits | length }})
-{% for a in d.watch_hits %}{{ line(a) }}  Unsubscribe: {{ d.base_url }}/watches/unsubscribe/{{ a.watch_tokens[d.recipient] }}
-{% endfor %}
-
-{% endif %}
 {% if d.new_deals %}
 NEW DEALS ({{ d.new_deals | length }})
 {% for a in d.new_deals %}{{ line(a) }}{% endfor %}
@@ -26,5 +20,4 @@ NEWLY FLAGGED BY RETAILER ({{ d.retailer_flags | length }}{% if d.retailer_flags
 {% endif %}
 
 {% endif %}
-{% if d.watcher_only %}You receive this because you confirmed a watch on PricePulse.
-{% endif %}Sent by PricePulse — https://github.com/HoangMNguyen/pricepulse
+Sent by PricePulse — https://github.com/HoangMNguyen/pricepulse

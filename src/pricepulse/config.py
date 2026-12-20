@@ -42,8 +42,7 @@ class Settings(BaseSettings):
     alarms_topic_arn: str | None = None  # set on AWS: notify reports undelivered digests here
 
     # API.
-    api_key: str = "dev-key"
-    public_base_url: str = "http://localhost:8000"  # links in emails
+    public_base_url: str = "http://localhost:8000"  # canonical links, robots.txt, sitemap
     cloudfront_distribution_id: str | None = None  # set on AWS: notify invalidates after each run
 
     @field_validator("alert_recipients", mode="before")

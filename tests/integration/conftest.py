@@ -133,11 +133,6 @@ def seed(engine: Engine, n: int = 12) -> None:
 
 
 @pytest.fixture
-def api_headers() -> dict[str, str]:
-    return {"X-API-Key": "test-key"}
-
-
-@pytest.fixture
 def seeded_variants() -> dict:
     return {"variants": SEED_VARIANTS, "labels": SEED_LABELS}
 

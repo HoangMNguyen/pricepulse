@@ -27,6 +27,9 @@ class Source(Protocol):
 
     def parse(self, raw: dict[str, Any]) -> list[ProductSnapshot]: ...
 
+    # The retailer CDN's URL for `url` at least `width` pixels wide.
+    def image_url(self, url: str, width: int) -> str: ...
+
 
 def new_raw_payload(code: str) -> dict[str, Any]:
     return {"source": code, "fetched_at": datetime.now(UTC).isoformat(), "requests": []}

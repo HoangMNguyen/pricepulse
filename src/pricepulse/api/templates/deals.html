@@ -5,19 +5,21 @@
   <h1>Current deals</h1>
   <nav class="tabs" role="tablist" aria-label="Retailer">
     {% for code in tabs %}
-    <a role="tab" aria-selected="{{ 'true' if code == source else 'false' }}" class="pill" href="/?{{ qs(params, source=code, category=None, cursor=None) }}"><i class="dot {{ code }}" aria-hidden="true"></i>{{ names[code] }}<small>{{ stats[code].on_sale }} on sale</small></a>
+    <a role="tab" aria-selected="{{ 'true' if code == source else 'false' }}" class="pill" data-retailer="{{ code }}" href="/?{{ qs(params, source=code, category=None, size=None, cursor=None) }}"><i class="dot {{ code }}" aria-hidden="true"></i>{{ names[code] }}<small>{{ stats[code].on_sale }} on sale</small></a>
     {% endfor %}
   </nav>
 </header>
 
-<form id="filters" class="toolbar" method="get" action="/"
+{# Outside #deals-wrap, so htmx swaps leave it alone: #size-options, #active-filters and #summary
+   refresh out of band, and app.js mirrors the URL into the controls after link-driven swaps. #}
+<form id="filters" class="toolbar" method="get" action="/"{% if more_active %} data-more{% endif %}
       hx-get="/" hx-select="#deals-wrap > *" hx-target="#deals-wrap" hx-swap="innerHTML" hx-push-url="true" hx-indicator="#deals-wrap"
       hx-trigger="change, keyup changed delay:300ms from:#q, submit">
   <input type="hidden" name="source" value="{{ source }}">
   <label class="ctl grow"><span>Search</span>
     <input type="search" id="q" name="q" value="{{ params.q or '' }}" placeholder="name contains…" maxlength="100">
   </label>
-  <label class="ctl"><span>Category</span>
+  <label class="ctl secondary"><span>Category</span>
     <select name="category">
       <option value="" {% if not params.category %}selected{% endif %}>All</option>
       {% for c in categories %}
@@ -25,6 +27,27 @@
       {% endfor %}
     </select>
   </label>
+  <label class="ctl secondary"><span>Dropped within</span>
+    <select name="dropped_within">
+      {% for value, text in (('7', '7 days'), ('14', '14 days'), ('30', '30 days'), ('all', 'Any time')) %}
+      <option value="{{ value }}" {% if value == (window|string if window else 'all') %}selected{% endif %}>{{ text }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% if size_groups %}
+  <details class="ctl secondary picker" id="size-picker">
+    <summary><span>My sizes</span><b id="size-count">{{ params.size|length or '' }}</b></summary>
+    <div id="size-options" class="picker-panel" hx-swap-oob="innerHTML">
+      {% for group, sizes in size_groups %}
+      <fieldset><legend>{{ group }}</legend>
+        {% for name, n in sizes %}
+        <label class="chip"><input type="checkbox" id="size-{{ group|lower|replace(' ', '-')|replace('&', 'and') }}-{{ loop.index }}" name="size" value="{{ name }}" {% if name in params.size %}checked{% endif %}>{{ name }} <small>{{ n }}</small></label>
+        {% endfor %}
+      </fieldset>
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
   <label class="ctl"><span>Sort</span>
     <select name="sort">
       {% for s in sorts %}
@@ -32,7 +55,9 @@
       {% endfor %}
     </select>
   </label>
-  <label class="ctl"><span>Label</span>
+  <button type="button" id="filters-toggle" class="ctl-btn" aria-expanded="false" aria-controls="filters">Filters <b id="filters-count"></b></button>
+  <button type="button" id="more-toggle" class="ctl-btn secondary" aria-expanded="{{ 'true' if more_active else 'false' }}">More filters</button>
+  <label class="ctl more"><span>Label</span>
     <select name="label">
       <option value="" {% if not params.label %}selected{% endif %}>Any</option>
       {% for l, name in label_names.items() %}
@@ -40,30 +65,54 @@
       {% endfor %}
     </select>
   </label>
-  {% if sizes %}
-  <label class="ctl"><span>Size</span>
-    <select name="size">
-      <option value="" {% if not params.size %}selected{% endif %}>Any</option>
-      {% for s in sizes %}
-      <option value="{{ s }}" {% if params.size == s %}selected{% endif %}>{{ s }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  {% endif %}
-  <label class="ctl narrow"><span>Min % off</span>
+  <label class="ctl narrow more"><span>Min % off</span>
     <input type="number" name="min_discount" value="{{ params.min_discount or 0 }}" min="0" max="100" step="1" inputmode="numeric">
   </label>
-  <label class="ctl narrow"><span>Min $</span>
+  <label class="ctl narrow more"><span>Min $</span>
     <input type="number" name="min_price" value="{{ params.min_price if params.min_price is not none else '' }}" min="0" step="1" placeholder="0" inputmode="decimal">
   </label>
-  <label class="ctl narrow"><span>Max $</span>
+  <label class="ctl narrow more"><span>Max $</span>
     <input type="number" name="max_price" value="{{ params.max_price if params.max_price is not none else '' }}" min="0" step="1" placeholder="any" inputmode="decimal">
   </label>
-  <div class="chips">
-    <label class="chip"><input type="checkbox" name="flagged_only" value="true" {% if params.flagged_only %}checked{% endif %}>Flagged</label>
+  <div class="chips more">
+    <label class="chip"><input type="checkbox" name="flagged_only" value="true" {% if params.flagged_only %}checked{% endif %}>Retailer sale</label>
     <label class="chip"><input type="checkbox" name="on_sale_only" value="true" {% if params.on_sale_only %}checked{% endif %}>On sale</label>
     <label class="chip"><input type="checkbox" name="include_sold_out" value="true" {% if params.include_sold_out %}checked{% endif %}>Include sold out</label>
   </div>
+  <noscript><button type="submit" class="apply">Apply</button></noscript>
+</form>
+
+{# One removable chip per active filter. Each link is the current URL without that filter. #}
+{% macro chip(text, query) -%}
+<a class="chip remove" href="/?{{ query }}" hx-get="/?{{ query }}">{{ text }} ×</a>
+{%- endmacro %}
+<div class="active-filters-wrap" hx-select="#deals-wrap > *" hx-target="#deals-wrap" hx-swap="innerHTML" hx-push-url="true" hx-indicator="#deals-wrap">
+  <p id="active-filters" class="active-filters" hx-swap-oob="innerHTML">
+    {% set others = params.q or params.category or params.size or params.label or params.min_discount
+       or params.min_price is not none or params.max_price is not none
+       or params.flagged_only or params.on_sale_only or params.include_sold_out %}
+    {% if params.q %}{{ chip('Search: "' ~ params.q ~ '"', qs(params, q=None, cursor=None)) }}{% endif %}
+    {% if params.category %}{{ chip('Category: ' ~ params.category, qs(params, category=None, cursor=None)) }}{% endif %}
+    {% if window %}{{ chip('Dropped: last ' ~ window ~ ' days', qs(params, dropped_within='all', cursor=None)) }}{% endif %}
+    {% for name in params.size %}
+    <a class="chip remove" data-size-remove="{{ name }}" href="/?{{ qs(params, size=params.size|reject('equalto', name)|list, cursor=None) }}" hx-get="/?{{ qs(params, size=params.size|reject('equalto', name)|list, cursor=None) }}">Size: {{ name }} ×</a>
+    {% endfor %}
+    {% if params.label %}{{ chip('Label: ' ~ label_names[params.label], qs(params, label=None, cursor=None)) }}{% endif %}
+    {% if params.min_discount %}{{ chip('At least ' ~ params.min_discount ~ '% off', qs(params, min_discount=None, cursor=None)) }}{% endif %}
+    {% if params.min_price is not none %}{{ chip('From $' ~ params.min_price, qs(params, min_price=None, cursor=None)) }}{% endif %}
+    {% if params.max_price is not none %}{{ chip('Up to $' ~ params.max_price, qs(params, max_price=None, cursor=None)) }}{% endif %}
+    {% if params.flagged_only %}{{ chip('Retailer sale', qs(params, flagged_only=None, cursor=None)) }}{% endif %}
+    {% if params.on_sale_only %}{{ chip('On sale', qs(params, on_sale_only=None, cursor=None)) }}{% endif %}
+    {% if params.include_sold_out %}{{ chip('Including sold out', qs(params, include_sold_out=None, cursor=None)) }}{% endif %}
+    {% if others or (window and params.dropped_within) %}
+    <a class="chip clear" data-clear-sizes href="/?{{ qs({'source': source, 'sort': params.sort}) }}" hx-get="/?{{ qs({'source': source, 'sort': params.sort}) }}">Clear all</a>
+    {% endif %}
+  </p>
+  <button type="button" id="use-my-sizes" class="chip" hidden></button>
+</div>
+
+<div class="results-head">
+  <p id="summary" class="summary" aria-live="polite" hx-swap-oob="innerHTML" hx-select="#deals-wrap > *" hx-target="#deals-wrap" hx-swap="innerHTML" hx-push-url="true">{% if stat %}<span class="summary-lead">{{ stat.products }} products · {{ stat.on_sale }} on sale{% if stat.last_run_at %} · checked <time datetime="{{ stat.last_run_at.isoformat() }}" data-rel>{{ stat.last_run_at.strftime('%Y-%m-%d %H:%M UTC') }}</time>{% endif %} · </span>{% endif %}showing {{ items|length }} of {{ total }}{% if window %} dropped in the last {{ window }} days · {{ total_all }} in all deals — <a href="/?{{ qs(params, dropped_within='all', cursor=None) }}" hx-get="/?{{ qs(params, dropped_within='all', cursor=None) }}">show all</a>{% endif %} · {{ sort_labels[params.sort] }}</p>
   <div class="ctl seg-wrap"><span id="thumbs-label">Images</span>
     <div class="seg" role="group" aria-labelledby="thumbs-label">
       <button type="button" data-thumbs="s" aria-pressed="false" title="Small thumbnails">S</button>
@@ -71,9 +120,6 @@
       <button type="button" data-thumbs="l" aria-pressed="false" title="Large thumbnails">L</button>
     </div>
   </div>
-  <noscript><button type="submit" class="apply">Apply</button></noscript>
-</form>
-
-<p id="summary" class="summary" aria-live="polite" hx-swap-oob="innerHTML">{% if stat %}{{ stat.products }} products · {{ stat.on_sale }} on sale{% if stat.last_run_at %} · checked {{ stat.last_run_at.strftime('%Y-%m-%d %H:%M UTC') }}{% endif %} · {% endif %}showing {{ items|length }} of {{ total }} · {{ sort_labels[params.sort] }}</p>
+</div>
 <div id="deals-wrap">{% include "partials/deals_table.html" %}</div>
 {% endblock %}

@@ -69,7 +69,6 @@ def settings(test_db_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         database_url=test_db_url,
         raw_local_dir=str(tmp_path / "raw"),
         alert_recipients=["owner@example.com"],
-        api_key="test-key",
         _env_file=None,
     )
     monkeypatch.setattr("pricepulse.config.get_settings", lambda: s)
@@ -80,6 +79,6 @@ def settings(test_db_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 def conn(db_engine: Engine, settings: Settings) -> Iterator[Engine]:
     """Clean tables before each integration test; hands back the engine."""
     with db_engine.begin() as c:
-        c.execute(text("TRUNCATE product, ingestion_run, watch, alert RESTART IDENTITY CASCADE"))
+        c.execute(text("TRUNCATE product, ingestion_run, alert RESTART IDENTITY CASCADE"))
         c.execute(text("REFRESH MATERIALIZED VIEW product_price_summary"))
     yield db_engine

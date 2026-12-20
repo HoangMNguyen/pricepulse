@@ -42,6 +42,8 @@ class ProductSnapshot:
     # None when the retailer exposes no variant data.
     variants: dict[str, Any] | None = None
     labels: tuple[str, ...] = ()
+    # What tells apart products that share a name (IKEA: design and measurements).
+    subtitle: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "price", self.price.quantize(CENTS))

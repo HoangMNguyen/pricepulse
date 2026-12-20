@@ -8,14 +8,13 @@ Alert classification happens here, in Python, against the previous observation p
 Pricing vocabulary (kept apart on purpose):
 - retailer discount: `price` vs the retailer's own `list_price` (drives `new_deal`);
 - drop: `price` fell below the previous observation, measured against the peak price of the
-  preceding PEAK_WINDOW_DAYS (drives `price_drop` and `watch_hit`, what the product page
-  promises as "drops by at least").
+  preceding PEAK_WINDOW_DAYS (drives `price_drop`).
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -25,7 +24,6 @@ from sqlalchemy import Engine
 from pricepulse.config import Settings, get_settings
 from pricepulse.db import repo
 from pricepulse.db.engine import get_engine
-from pricepulse.db.watches import WatchRow, watches_for
 from pricepulse.domain.models import ProductSnapshot
 from pricepulse.domain.pricing import discount_pct
 from pricepulse.sources import SourceError, get_source
@@ -45,8 +43,6 @@ class AlertOut:
     old_price: Decimal | None
     new_price: Decimal
     discount_pct: Decimal
-    emails: list[str] = field(default_factory=list)
-    watch_tokens: dict[str, str] = field(default_factory=dict)  # email -> unsubscribe token
 
 
 @dataclass(slots=True)
@@ -80,8 +76,6 @@ class ProcessResult:
                 old_price=Decimal(a["old_price"]) if a.get("old_price") is not None else None,
                 new_price=Decimal(a["new_price"]),
                 discount_pct=Decimal(a["discount_pct"]),
-                emails=list(a.get("emails", [])),
-                watch_tokens=dict(a.get("watch_tokens", {})),
             )
             for a in data.get("alerts", [])
         ]
@@ -110,7 +104,6 @@ def run_scrape(source_code: str, settings: Settings | None = None) -> str:
 def classify_alerts(
     snapshots: list[tuple[int, ProductSnapshot]],
     prev: dict[int, repo.PrevObservation],
-    watches: dict[int, list[WatchRow]],
     threshold: Decimal,
 ) -> list[AlertOut]:
     alerts: list[AlertOut] = []
@@ -150,19 +143,6 @@ def classify_alerts(
                     **common,
                 )
             )
-        if dropped:
-            hits = [w for w in watches.get(pid, []) if drop_pct >= w.min_discount_pct]
-            if hits:
-                alerts.append(
-                    AlertOut(
-                        kind="watch_hit",
-                        old_price=before.peak_price,
-                        discount_pct=drop_pct,
-                        emails=[w.email for w in hits],
-                        watch_tokens={w.email: w.token for w in hits},
-                        **common,
-                    )
-                )
     return alerts
 
 
@@ -199,8 +179,7 @@ def run_process(
             rows = [(ids[s.external_id], s) for s in snapshots]
             prev = repo.latest_observations(conn, ids.values(), before=observed_at)
             inserted = repo.insert_observations(conn, run_id, observed_at, rows)
-            watches = watches_for(conn, ids.values())
-            alerts = classify_alerts(rows, prev, watches, settings.alert_min_discount_pct)
+            alerts = classify_alerts(rows, prev, settings.alert_min_discount_pct)
             repo.insert_alerts(conn, run_id, [asdict(a) for a in alerts])
             repo.finish_run(conn, run_id, len(snapshots), inserted)
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:

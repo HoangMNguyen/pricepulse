@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -17,21 +18,28 @@ from pricepulse.domain.models import LABELS
 from pricepulse.domain.pricing import discount_pct
 
 MAX_LIMIT = 200
+MAX_SIZES = 20  # size names per request
+MAX_SIZE_LEN = 20  # characters per size name
 
 # key -> (column, direction). Dict order is the UI order.
 SORTS: dict[str, tuple[str, str]] = {
     "discount": ("s.discount_pct", "DESC"),
     "savings": ("s.savings", "DESC"),
+    "recent_drop": ("s.dropped_at", "DESC"),
     "price_asc": ("s.current_price", "ASC"),
     "price_desc": ("s.current_price", "DESC"),
     "name": ("s.name", "ASC"),
     "newest": ("s.first_seen_at", "DESC"),
-    "ending_soon": ("s.valid_to", "ASC"),  # implies s.valid_to IS NOT NULL
+    "ending_soon": ("s.valid_to", "ASC"),
 }
+# These columns are nullable and a keyset cursor cannot order NULL keys, so sorting by one lists
+# only the rows that have a value in it.
+NULLABLE_SORTS = frozenset({"recent_drop", "ending_soon"})
 DEFAULT_SORT = "discount"
 SORT_LABELS = {
     "discount": "Biggest % off",
     "savings": "Biggest $ saving",
+    "recent_drop": "Recently dropped",
     "price_asc": "Price: low to high",
     "price_desc": "Price: high to low",
     "name": "Name",
@@ -47,6 +55,16 @@ LABEL_NAMES = {
     "select_variants": "select colours/sizes",
     "coming_soon": "coming soon",
 }
+# Display text per retailer tag; anything else is shown as its sentence-cased code.
+TAG_NAMES = {"FAMILY_PRICE": "IKEA Family price", "discount": "Sale"}
+
+
+def tag_name(tag: str | None) -> str | None:
+    """Display text for a retailer tag; None when there is nothing to show."""
+    if not tag or tag == "DISCONTINUED_PRODUCT":  # the last_chance label already says it
+        return None
+    return TAG_NAMES.get(tag) or tag.replace("_", " ").capitalize()
+
 
 _SUMMARY_COLUMNS = """
     s.product_id, s.source, s.name, s.category, s.url, s.image_url, s.currency,
@@ -54,9 +72,10 @@ _SUMMARY_COLUMNS = """
     s.current_price, s.current_observed_at, s.retailer_sale_flag, s.retailer_tag, s.valid_to,
     s.list_price, s.reference_price, s.mode_price_90d, s.min_price_90d, s.max_price_90d,
     s.observations_90d, s.discount_pct, s.previous_price, s.previous_observed_at, s.savings,
-    s.is_current, p.variants, p.labels
+    s.is_current, p.variants, p.labels,
+    s.price_since, s.price_before, s.drop_kind, s.dropped_at, s.repeat_offer, p.subtitle
 """
-# PK join: variants/labels are current-state columns kept out of the materialized view.
+# PK join: variants/labels/subtitle are current-state columns kept out of the materialized view.
 _SUMMARY_FROM = "FROM product_price_summary s JOIN product p ON p.id = s.product_id"
 _SUMMARY_SELECT = f"SELECT {_SUMMARY_COLUMNS} {_SUMMARY_FROM}"  # noqa: S608 - constant
 
@@ -73,10 +92,21 @@ class DealFilters:
     max_price: Decimal | None = None
     q: str | None = None
     label: str | None = None
-    size: str | None = None
+    sizes: tuple[str, ...] = ()  # size names; a product matches with any of them in stock
+    dropped_within: int | None = None  # days since `dropped_at`; None = no window
     sort: str = DEFAULT_SORT
     limit: int = 50
     cursor: str | None = None
+
+
+def clean_sizes(values: Iterable[str]) -> tuple[str, ...]:
+    """Blank-free, de-duplicated size names in request order; 422 on abuse."""
+    out = tuple(dict.fromkeys(v.strip() for v in values if v.strip()))
+    if len(out) > MAX_SIZES or any(len(v) > MAX_SIZE_LEN for v in out):
+        raise HTTPException(
+            422, f"size: at most {MAX_SIZES} names of at most {MAX_SIZE_LEN} characters"
+        )
+    return out
 
 
 def encode_cursor(sort: str, value: Any, product_id: int) -> str:
@@ -87,7 +117,7 @@ def encode_cursor(sort: str, value: Any, product_id: int) -> str:
 def _parse_cursor_value(sort: str, value: str) -> Any:
     if sort in ("discount", "savings", "price_asc", "price_desc"):
         return Decimal(value)
-    if sort == "newest":
+    if sort in ("newest", "recent_drop"):
         return datetime.fromisoformat(value)
     if sort == "ending_soon":
         return date.fromisoformat(value)
@@ -126,9 +156,12 @@ def _jsonb_where(f: DealFilters, where: list[str], params: dict[str, Any]) -> No
             raise HTTPException(422, f"unknown label; expected one of {', '.join(LABELS)}")
         where.append("p.labels @> CAST(:label AS jsonb)")
         params["label"] = json.dumps([f.label])
-    if f.size:  # partial-object containment; an unknown size matches nothing (routes cap length)
-        where.append("p.variants @> CAST(:size AS jsonb)")
-        params["size"] = json.dumps({"sizes": [{"name": f.size, "in_stock": True}]})
+    if f.sizes:  # partial-object containment, any of them; an unknown size matches nothing
+        clauses = []
+        for i, name in enumerate(f.sizes):
+            clauses.append(f"p.variants @> CAST(:size{i} AS jsonb)")
+            params[f"size{i}"] = json.dumps({"sizes": [{"name": name, "in_stock": True}]})
+        where.append(f"({' OR '.join(clauses)})")
 
 
 def _where(f: DealFilters, with_cursor: bool) -> tuple[list[str], dict[str, Any]]:
@@ -161,11 +194,14 @@ def _where(f: DealFilters, with_cursor: bool) -> tuple[list[str], dict[str, Any]
         where.append("s.current_price <= :max_price")
         params["max_price"] = f.max_price
     if f.q:
-        where.append("s.name ILIKE '%' || :q || '%'")
+        where.append("(s.name ILIKE '%' || :q || '%' OR p.subtitle ILIKE '%' || :q || '%')")
         params["q"] = f.q
     _jsonb_where(f, where, params)
-    if f.sort == "ending_soon":
-        where.append("s.valid_to IS NOT NULL")
+    if f.dropped_within is not None:
+        where.append("s.dropped_at >= now() - make_interval(days => :dropped_within)")
+        params["dropped_within"] = f.dropped_within
+    if f.sort in NULLABLE_SORTS:
+        where.append(f"{SORTS[f.sort][0]} IS NOT NULL")
     if with_cursor and f.cursor:
         value, pid = decode_cursor(f.cursor, f.sort)
         col, direction = SORTS[f.sort]
@@ -173,6 +209,14 @@ def _where(f: DealFilters, with_cursor: bool) -> tuple[list[str], dict[str, Any]
         where.append(f"({col} {op} :c_v OR ({col} = :c_v AND s.product_id > :c_id))")
         params.update(c_v=value, c_id=pid)
     return where, params
+
+
+def count_deals(conn: Connection, f: DealFilters) -> int:
+    """How many deals match `f`, whatever its cursor and limit."""
+    where, params = _where(f, with_cursor=False)
+    sql = f"SELECT count(*) {_SUMMARY_FROM} WHERE "  # noqa: S608 - constant
+    sql += " AND ".join(where)
+    return int(conn.execute(text(sql), params).scalar_one())
 
 
 def list_deals(
@@ -183,12 +227,7 @@ def list_deals(
     limit = max(1, min(f.limit, MAX_LIMIT))
     where, params = _where(f, with_cursor=True)  # validates sort and cursor
     col, direction = SORTS[f.sort]
-    total = None
-    if with_total:
-        count_where, count_params = _where(f, with_cursor=False)
-        count_sql = f"SELECT count(*) {_SUMMARY_FROM} WHERE "  # noqa: S608 - constant
-        count_sql += " AND ".join(count_where)
-        total = int(conn.execute(text(count_sql), count_params).scalar_one())
+    total = count_deals(conn, f) if with_total else None
     sql = (
         f"{_SUMMARY_SELECT} WHERE {' AND '.join(where)} "  # noqa: S608 - fragments are constants
         f"ORDER BY {col} {direction}, s.product_id ASC LIMIT :limit"
@@ -242,22 +281,24 @@ def categories(conn: Connection) -> list[dict[str, Any]]:
     return [{"source": r.source, "category": r.category, "products": int(r.products)} for r in rows]
 
 
-def sizes(conn: Connection, source: str) -> list[str]:
-    """Size names with at least one in-stock current product, in retailer (displayCode) order.
-    Empty for retailers without size data (IKEA)."""
+def size_counts(conn: Connection, source: str, category: str | None) -> list[tuple[str, int]]:
+    """(size name, current products with it in stock) for a retailer, optionally one category.
+    Unordered (`domain.sizes.group_sizes` orders them); empty for retailers without size data
+    (IKEA)."""
     rows = conn.execute(
         text(
             """
-            SELECT s->>'name' AS name, min(s->>'code') AS code
+            SELECT z->>'name' AS name, count(*) AS products
             FROM product_price_summary ps
-            JOIN product p ON p.id = ps.product_id, jsonb_array_elements(p.variants->'sizes') s
-            WHERE ps.is_current AND ps.source = :source AND (s->>'in_stock') = 'true'
-            GROUP BY 1 ORDER BY 2, 1
+            JOIN product p ON p.id = ps.product_id, jsonb_array_elements(p.variants->'sizes') z
+            WHERE ps.is_current AND ps.source = :source AND (z->>'in_stock') = 'true'
+              AND (CAST(:category AS text) IS NULL OR ps.category = :category)
+            GROUP BY 1
             """
         ),
-        {"source": source},
+        {"source": source, "category": category},
     ).all()
-    return [r.name for r in rows]
+    return [(r.name, int(r.products)) for r in rows]
 
 
 def sitemap_entries(conn: Connection) -> list[tuple[int, datetime]]:

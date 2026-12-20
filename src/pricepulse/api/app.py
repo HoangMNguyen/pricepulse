@@ -14,11 +14,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import pricepulse
-from pricepulse.api.routes import dashboard, products, system, watches
+from pricepulse.api import queries
+from pricepulse.api.routes import dashboard, products, system
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
-STATIC_FILES = ("app.css", "app.js", "docs.js")
+STATIC_FILES = ("app.css", "app.js", "docs.js", "theme.js")
 
 # CloudFront honours s-maxage; the daily pipeline invalidates after each run.
 CACHEABLE = "public, max-age=300, s-maxage=86400"
@@ -79,6 +80,8 @@ def create_app() -> FastAPI:
     )
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.globals["qs"] = dashboard.qs
+    templates.env.globals["thumb"] = dashboard.thumb
+    templates.env.globals["tag_name"] = queries.tag_name
     # Cache-busting query string for /static links; changes only when the assets change.
     templates.env.globals["asset_v"] = hashlib.sha256(
         b"".join((STATIC_DIR / name).read_bytes() for name in STATIC_FILES)
@@ -142,7 +145,6 @@ def create_app() -> FastAPI:
 
     app.include_router(system.router)
     app.include_router(products.router)
-    app.include_router(watches.router)
     app.include_router(dashboard.router)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.add_middleware(HeadAsGet)

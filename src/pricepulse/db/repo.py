@@ -1,6 +1,6 @@
 """Ingestion SQL. Kept as explicit statements so the schema tricks (partitions, ON CONFLICT
 upserts, DISTINCT ON, array unnest) are visible in one place. Reads for the API live in
-`pricepulse.api.queries`; watch SQL in `pricepulse.db.watches`."""
+`pricepulse.api.queries`."""
 
 from __future__ import annotations
 
@@ -111,14 +111,17 @@ def upsert_products(
     stmt = text(
         """
         INSERT INTO product (source_id, external_id, name, category, url, image_url, currency,
-                             variants, labels, first_seen_at, last_seen_at)
+                             variants, labels, subtitle, first_seen_at, last_seen_at)
         SELECT :source_id, u.external_id, u.name, u.category, u.url, u.image_url, u.currency,
-               CAST(u.variants AS jsonb), CAST(u.labels AS jsonb), :observed_at, :observed_at
+               CAST(u.variants AS jsonb), CAST(u.labels AS jsonb), u.subtitle,
+               :observed_at, :observed_at
         FROM unnest(CAST(:external_ids AS text[]), CAST(:names AS text[]),
                     CAST(:categories AS text[]), CAST(:urls AS text[]),
                     CAST(:image_urls AS text[]), CAST(:currencies AS text[]),
-                    CAST(:variants AS text[]), CAST(:labels AS text[]))
-             AS u(external_id, name, category, url, image_url, currency, variants, labels)
+                    CAST(:variants AS text[]), CAST(:labels AS text[]),
+                    CAST(:subtitles AS text[]))
+             AS u(external_id, name, category, url, image_url, currency, variants, labels,
+                  subtitle)
         ON CONFLICT (source_id, external_id) DO UPDATE
           SET name = CASE WHEN product.last_seen_at <= EXCLUDED.last_seen_at
                           THEN EXCLUDED.name ELSE product.name END,
@@ -132,6 +135,8 @@ def upsert_products(
                               THEN EXCLUDED.variants ELSE product.variants END,
               labels = CASE WHEN product.last_seen_at <= EXCLUDED.last_seen_at
                             THEN EXCLUDED.labels ELSE product.labels END,
+              subtitle = CASE WHEN product.last_seen_at <= EXCLUDED.last_seen_at
+                              THEN EXCLUDED.subtitle ELSE product.subtitle END,
               first_seen_at = LEAST(product.first_seen_at, EXCLUDED.first_seen_at),
               last_seen_at = GREATEST(product.last_seen_at, EXCLUDED.last_seen_at)
         RETURNING id, external_id
@@ -152,6 +157,7 @@ def upsert_products(
                 "currencies": [s.currency for s in chunk],
                 "variants": [None if s.variants is None else json.dumps(s.variants) for s in chunk],
                 "labels": [json.dumps(list(s.labels)) for s in chunk],
+                "subtitles": [s.subtitle for s in chunk],
             },
         )
         for row in rows:

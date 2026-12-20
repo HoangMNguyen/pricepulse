@@ -1,15 +1,58 @@
 // Loaded with `defer` after htmx; Chart.js (product page only) is also deferred and earlier.
 // No inline handlers anywhere: the CSP has no 'unsafe-inline'.
 
+const root = document.documentElement;
+const storage = { get: k => { try { return localStorage.getItem(k); } catch { return null; } },
+                  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
+                  remove: k => { try { localStorage.removeItem(k); } catch { /* private mode */ } } };
+const cssVar = name => getComputedStyle(root).getPropertyValue(name).trim();
+
+// Listeners sit on `document` and look elements up when they run: an htmx history restore
+// (Back to an earlier filter state) replaces the page's elements, and anything bound to the
+// old ones would go dead.
+
+// Theme: theme.js put the stored choice on <html> before the first paint; this is the switch.
+// `pp:theme` tells the price chart to redraw in the new colours.
+function applyTheme(theme) {
+  root.dataset.theme = theme;
+  document.getElementById('theme-toggle')?.setAttribute('aria-pressed', String(theme === 'dark'));
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', cssVar('--bg'));
+}
+applyTheme(root.dataset.theme === 'dark' ? 'dark' : 'light');
+document.addEventListener('click', e => {
+  if (!e.target.closest('#theme-toggle')) return;
+  const theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+  storage.set('pp.theme', theme);
+  applyTheme(theme);
+  document.dispatchEvent(new Event('pp:theme'));
+});
+
+// <time data-rel> carries a UTC date as its text (what a visitor without scripts reads);
+// with scripts it says how long ago that was, and the exact local time on hover.
+function relativeTimes() {
+  const now = Date.now();
+  for (const el of document.querySelectorAll('time[data-rel]')) {
+    const then = new Date(el.dateTime);
+    if (Number.isNaN(then.getTime())) continue;
+    const min = Math.max(0, Math.floor((now - then) / 60000));
+    el.textContent = min < 60 ? `${min} min ago`
+      : min < 24 * 60 ? `${Math.floor(min / 60)} h ago`
+      : min < 48 * 60 ? 'yesterday'
+      : min < 14 * 24 * 60 ? `${Math.floor(min / (24 * 60))} days ago`
+      : then.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    el.title = then.toLocaleString();
+  }
+}
+relativeTimes();
+document.addEventListener('htmx:afterSettle', relativeTimes);
+
 // Thumbnail size (S/M/L) lives in localStorage and is applied as <html data-thumbs>; the CSS
-// picks the size from that attribute. Runs first to keep the flash to a single frame.
+// picks the size from that attribute.
 const THUMBS_KEY = 'pp.thumbs';
 const THUMBS = ['s', 'm', 'l'];
-const storage = { get: k => { try { return localStorage.getItem(k); } catch { return null; } },
-                  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } } };
 
 function applyThumbs(size) {
-  document.documentElement.dataset.thumbs = size;
+  root.dataset.thumbs = size;
   for (const b of document.querySelectorAll('button[data-thumbs]')) b.setAttribute('aria-pressed', String(b.dataset.thumbs === size));
 }
 applyThumbs(THUMBS.includes(storage.get(THUMBS_KEY)) ? storage.get(THUMBS_KEY) : 'm');
@@ -21,60 +64,188 @@ document.addEventListener('click', e => {
   applyThumbs(b.dataset.thumbs);
 });
 
+// ---- retailer page: the toolbar (#filters) ----
+const filtersForm = () => document.getElementById('filters');
+const URL_DEFAULTS = { min_discount: '0', dropped_within: '14' };  // left out of the URL
+const TOOLBAR_DEFAULTS = { sort: 'discount', ...URL_DEFAULTS };
+
+// Copy the URL into the toolbar's controls: all of them, or the one named.
 function syncToolbar(name) {
-  const form = document.getElementById('filters');
+  const form = filtersForm();
   if (!form) return;
 
   const params = new URLSearchParams(location.search);
   const controls = name ? [form.elements.namedItem(name)] : form.elements;
   for (const control of controls) {
     if (!control?.name) continue;
-    const value = params.get(control.name);
-    if (control.type === 'checkbox') {
-      control.checked = value === 'true';
-    } else {
-      control.value = value ?? (control.name === 'sort' ? 'discount' :
-        control.name === 'min_discount' ? '0' : '');
-    }
+    if (control.type === 'checkbox') control.checked = params.getAll(control.name).includes(control.value);
+    else control.value = params.get(control.name) ?? TOOLBAR_DEFAULTS[control.name] ?? '';
   }
 }
 
+// "My sizes" are remembered per retailer on this device (pp.sizes.<retailer>, a JSON array).
+const sizesKey = retailer => `pp.sizes.${retailer}`;
+function storedSizes(retailer) {
+  try {
+    const names = JSON.parse(storage.get(sizesKey(retailer)) ?? '[]');
+    return Array.isArray(names) ? names.filter(n => typeof n === 'string' && n) : [];
+  } catch { return []; }
+}
+function storeSizes(retailer, names) {
+  if (names.length) storage.set(sizesKey(retailer), JSON.stringify(names));
+  else storage.remove(sizesKey(retailer));
+}
+const sizeBoxes = form => [...form.querySelectorAll('input[name=size]')];
+
+// Links to a retailer (tabs, home cards) carry that retailer's remembered sizes, unless the
+// page already put sizes on them. `data-sizes` marks what an earlier pass added.
+function decorateRetailerLinks() {
+  for (const a of document.querySelectorAll('a[data-retailer]')) {
+    const url = new URL(a.href);
+    if ('sizes' in a.dataset) url.searchParams.delete('size');
+    else if (url.searchParams.has('size')) continue;
+    const names = storedSizes(a.dataset.retailer);
+    for (const name of names) url.searchParams.append('size', name);
+    if (names.length) a.dataset.sizes = ''; else delete a.dataset.sizes;
+    a.href = url.pathname + url.search;
+  }
+}
+
+// Everything derived from the toolbar's state: the two counters and the "Use my sizes" offer
+// (shown when this retailer has remembered sizes and none is ticked).
+function refreshToolbar() {
+  decorateRetailerLinks();
+  const form = filtersForm();
+  if (!form) return;
+
+  const boxes = sizeBoxes(form);
+  const ticked = boxes.filter(b => b.checked).length;
+  const sizeCount = document.getElementById('size-count');
+  if (sizeCount) sizeCount.textContent = ticked || '';
+
+  let active = ticked;
+  for (const name of ['category', 'dropped_within', 'label', 'min_discount', 'min_price', 'max_price']) {
+    const value = form.elements.namedItem(name)?.value ?? '';
+    if (value !== '' && value !== TOOLBAR_DEFAULTS[name]) active++;
+  }
+  for (const name of ['flagged_only', 'on_sale_only', 'include_sold_out']) if (form.elements.namedItem(name)?.checked) active++;
+  const filtersCount = document.getElementById('filters-count');
+  if (filtersCount) filtersCount.textContent = active || '';
+
+  const offer = document.getElementById('use-my-sizes');
+  if (!offer) return;
+  const mine = storedSizes(form.elements.namedItem('source').value);
+  const names = ticked ? [] : boxes.filter(b => mine.includes(b.value)).map(b => b.value);
+  offer.hidden = names.length === 0;
+  offer.textContent = names.length ? `Use my sizes: ${names.join(', ')}` : '';
+}
+refreshToolbar();
+
+document.addEventListener('change', e => {
+  const form = e.target.closest?.('#filters');
+  if (!form) return;
+  if (e.target.name === 'size') storeSizes(form.elements.namedItem('source').value, sizeBoxes(form).filter(b => b.checked).map(b => b.value));
+  refreshToolbar();
+});
+
+document.addEventListener('click', e => {
+  const form = filtersForm();
+  if (!form) return;
+  const retailer = form.elements.namedItem('source').value;
+
+  // "Filters (n)" opens the rest of the toolbar on a phone, "More filters" the rarely used
+  // controls at any width: each flips the attribute the stylesheet keys on.
+  const toggle = e.target.closest('#filters-toggle, #more-toggle');
+  if (toggle) toggle.setAttribute('aria-expanded', String(form.toggleAttribute(toggle.id === 'more-toggle' ? 'data-more' : 'data-open')));
+
+  if (e.target.closest('#use-my-sizes')) {
+    const mine = storedSizes(retailer);
+    for (const box of sizeBoxes(form)) if (mine.includes(box.value)) box.checked = true;
+    htmx.trigger(form, 'change');
+  }
+
+  // Removing a size chip, or clearing all filters, is also a change to the remembered sizes.
+  const chip = e.target.closest('a[data-size-remove], a[data-clear-sizes]');
+  if (chip) storeSizes(retailer, 'clearSizes' in chip.dataset ? [] : new URL(chip.href).searchParams.getAll('size'));
+
+  // The size panel closes on a click elsewhere, as a select would.
+  const picker = document.getElementById('size-picker');
+  if (picker?.open && !picker.contains(e.target)) picker.open = false;
+});
+document.addEventListener('keydown', e => {
+  const picker = document.getElementById('size-picker');
+  if (e.key !== 'Escape' || !picker?.open) return;
+  picker.open = false;
+  picker.querySelector('summary').focus();
+});
+
 // The toolbar is outside #deals-wrap, so history snapshots can restore stale form attributes.
-document.addEventListener('htmx:historyRestore', () => syncToolbar());
-window.addEventListener('popstate', () => syncToolbar());
+function restored() { syncToolbar(); refreshToolbar(); applyTheme(root.dataset.theme); relativeTimes(); }
+document.addEventListener('htmx:historyRestore', restored);
+window.addEventListener('popstate', restored);
 
-// Column headers are plain links that swap #deals-wrap; mirror the pushed sort into the toolbar.
-document.addEventListener('htmx:afterSwap', () => syncToolbar('sort'));
+// A swap started outside the form (column headers, filter chips, "show all") changed the URL
+// without touching the controls: mirror all of it. The form's own requests only need the sort.
+document.addEventListener('htmx:afterSwap', e => {
+  const form = filtersForm(), from = e.detail.requestConfig?.elt;
+  if (form && from && !form.contains(from)) syncToolbar(); else syncToolbar('sort');
+  refreshToolbar();
+});
 
-// Keep pushed URLs shareable: blank inputs and the 0 % default are "unset", not "".
-document.addEventListener('htmx:configRequest', e => { const p = e.detail.parameters; for (const [k, v] of [...p.entries()]) if (v === '' || (k === 'min_discount' && v === '0')) p.delete(k); });
+// The response re-renders the size options, which only differ when the category changed. When
+// they are the same, keep the ones on the page: replacing them would drop a tick made while the
+// request was in flight.
+document.addEventListener('htmx:oobBeforeSwap', e => {
+  if (e.detail.target.id !== 'size-options') return;
+  const names = scope => [...scope.querySelectorAll('input[name=size]')].map(b => b.value).join('\n');
+  if (names(e.detail.fragment) === names(e.detail.target)) e.detail.shouldSwap = false;
+});
 
-const TN = { accent: '#7aa2f7', fgDark: '#565f89', muted: '#414868', fg: '#a9b1d6', fgBright: '#c0caf5', bg: '#1a1b26' };
+// Keep pushed URLs shareable: blank inputs and the defaults (0 % off, the 14-day window) are
+// "unset", not parameters.
+document.addEventListener('htmx:configRequest', e => {
+  const p = e.detail.parameters;
+  for (const [k, v] of [...p.entries()]) if (v === '' || v === URL_DEFAULTS[k]) p.delete(k);
+});
+
+// Chart.js draws on a canvas, so it gets the theme's colours as values, read when it renders.
+const chartColours = () => ({ accent: cssVar('--accent'), muted: cssVar('--muted'), hairline: cssVar('--hairline'), text: cssVar('--text'), bg: cssVar('--bg') });
 
 const page = document.getElementById('product');
 if (page) {
   const id = page.dataset.productId;
-  fetch(`/v1/products/${id}/history?days=180`).then(r => r.json()).then(points => {
-    const labels = points.map(p => p.observed_at.slice(0, 10));
-    new Chart(document.getElementById('history'), {
+  let chart = null;
+  function renderChart(points) {
+    const c = chartColours();
+    // One check has no line to draw yet: mark it with a dot.
+    const dot = points.length < 2 ? 3 : 0;
+    chart?.destroy();
+    chart = new Chart(document.getElementById('history'), {
       type: 'line',
-      data: { labels, datasets: [
-        { label: 'Price', data: points.map(p => Number(p.price)), borderColor: TN.accent, backgroundColor: TN.accent, pointRadius: 2, borderWidth: 2, tension: .2 },
-        { label: 'List price', data: points.map(p => p.list_price === null ? null : Number(p.list_price)), borderColor: TN.fgDark, backgroundColor: TN.fgDark, pointRadius: 0, borderWidth: 1.5, borderDash: [4, 4], spanGaps: true },
+      data: { labels: points.map(p => p.observed_at.slice(0, 10)), datasets: [
+        // Stepped: a price holds until the check that found a new one, so the line is flat
+        // between observations and jumps on the day it changed.
+        { label: 'Price', data: points.map(p => Number(p.price)), borderColor: c.accent, backgroundColor: c.accent, pointRadius: dot, pointHitRadius: 8, borderWidth: 2, stepped: true },
+        { label: 'List price', data: points.map(p => p.list_price === null ? null : Number(p.list_price)), borderColor: c.muted, backgroundColor: c.muted, pointRadius: dot, borderWidth: 1.5, borderDash: [4, 4], spanGaps: true, stepped: true },
       ]},
       options: {
         maintainAspectRatio: false,
-        color: TN.fg,
+        color: c.text,
         scales: {
-          x: { grid: { color: TN.muted }, ticks: { color: TN.fg, maxTicksLimit: 8, maxRotation: 0 }, border: { color: TN.muted } },
-          y: { grid: { color: TN.muted }, ticks: { color: TN.fg, callback: v => '$' + v }, border: { color: TN.muted } },
+          x: { grid: { color: c.hairline }, ticks: { color: c.text, maxTicksLimit: 8, maxRotation: 0 }, border: { color: c.hairline } },
+          // toFixed: the scale's own steps are binary fractions ($2.8000000000000003).
+          y: { grid: { color: c.hairline }, ticks: { color: c.text, callback: v => '$' + v.toFixed(2) }, border: { color: c.hairline } },
         },
         plugins: {
-          legend: { position: 'bottom', labels: { color: TN.fg, boxWidth: 12, boxHeight: 2 } },
-          tooltip: { backgroundColor: TN.bg, titleColor: TN.fgBright, bodyColor: TN.fg, borderColor: TN.muted, borderWidth: 1 },
+          legend: { position: 'bottom', labels: { color: c.text, boxWidth: 12, boxHeight: 2 } },
+          tooltip: { backgroundColor: c.bg, titleColor: c.text, bodyColor: c.text, borderColor: c.hairline, borderWidth: 1 },
         },
       },
     });
+  }
+  fetch(`/v1/products/${id}/history?days=180`).then(r => r.json()).then(points => {
+    renderChart(points);
+    document.addEventListener('pp:theme', () => renderChart(points));
   });
 
   // Colour swatches: the server renders every colour (data-image, data-sizes = in-stock size
@@ -118,24 +289,4 @@ if (page) {
     });
     select(swatches.find(b => (sizesOf(b) || []).length) || swatches[0]);
   }
-
-  async function createWatch(ev) {
-    ev.preventDefault();
-    const f = new FormData(ev.target);
-    const res = await fetch('/v1/watches', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ product_id: Number(id), email: f.get('email'), min_discount_pct: Number(f.get('min_discount_pct')) }),
-    });
-    const body = await res.json();
-    const out = document.getElementById('watch-result');
-    out.textContent = '';
-    out.classList.toggle('err', res.status !== 202);
-    if (res.status === 202) {
-      out.append('Check ', Object.assign(document.createElement('strong'), { textContent: body.email }), ' for a confirmation link.');
-    } else {
-      out.textContent = typeof body.detail === 'string' ? body.detail : `Error ${res.status}`;
-    }
-  }
-  document.getElementById('watch').addEventListener('submit', createWatch);
 }

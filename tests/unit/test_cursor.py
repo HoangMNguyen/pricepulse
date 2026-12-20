@@ -12,6 +12,7 @@ from pricepulse.api.queries import SORTS, decode_cursor, encode_cursor
     [
         ("discount", Decimal("24.0")),
         ("savings", Decimal("24.00")),
+        ("recent_drop", datetime(2026, 9, 2, 13, 0, 0, 654321, tzinfo=UTC)),
         ("price_asc", Decimal("19.90")),
         ("price_desc", Decimal("98.00")),
         ("name", "KALLAX shelf 10"),
@@ -29,6 +30,7 @@ def test_every_sort_has_a_cursor_codec() -> None:
     assert set(SORTS) == {
         "discount",
         "savings",
+        "recent_drop",
         "price_asc",
         "price_desc",
         "name",

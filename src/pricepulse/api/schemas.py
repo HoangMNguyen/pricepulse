@@ -4,9 +4,11 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel
 
-SortKey = Literal["discount", "savings", "price_asc", "price_desc", "name", "newest", "ending_soon"]
+SortKey = Literal[
+    "discount", "savings", "recent_drop", "price_asc", "price_desc", "name", "newest", "ending_soon"
+]
 
 
 class DealOut(BaseModel):
@@ -40,6 +42,12 @@ class DealOut(BaseModel):
     is_current: bool
     variants: dict | None
     labels: list[str]
+    subtitle: str | None
+    price_since: datetime | None  # start of the current price run; None: unchanged for 90 days
+    price_before: Decimal | None  # the price just before that run
+    drop_kind: Literal["fell", "new", "back"] | None
+    dropped_at: datetime | None  # price_since when drop_kind is set
+    repeat_offer: bool  # a `fell` whose new price was already seen in the 45 days before it
 
 
 class DealsPage(BaseModel):
@@ -79,27 +87,6 @@ class SourceStats(BaseModel):
     on_sale: int
     last_run_at: datetime | None
     last_run_status: str | None
-
-
-class WatchIn(BaseModel):
-    product_id: int
-    email: EmailStr
-    min_discount_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
-
-
-class WatchOut(BaseModel):
-    id: int
-    product_id: int
-    email: str
-    min_discount_pct: Decimal
-    created_at: datetime
-    confirmed_at: datetime | None
-
-
-class WatchPendingOut(BaseModel):
-    email: str
-    product_id: int
-    min_discount_pct: Decimal
 
 
 class Health(BaseModel):

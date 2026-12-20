@@ -49,7 +49,7 @@ def run_notify(result: ProcessResult, settings: Settings) -> int:
         return 0
     if not settings.ses_sender:
         raise RuntimeError("SES_SENDER is not configured")
-    digests = build_digests(result, settings.alert_recipients, settings.public_base_url)
+    digests = build_digests(result, settings.alert_recipients)
     sent, failed = send_digests(
         digests,
         settings.ses_sender,

@@ -9,11 +9,9 @@ from pricepulse.config import Settings
 from pricepulse.lambda_handlers import notify
 from pricepulse.services.digest import RETAILER_FLAG_CAP, build_digests
 from pricepulse.services.ingest import AlertOut, ProcessResult
-from pricepulse.services.mail import render_confirm, render_html, render_text, send_digests
+from pricepulse.services.mail import render_html, render_text, send_digests
 from pricepulse.services.notify import run_notify
 from pricepulse.storage.delivery import LocalDeliveryLog, marker_key
-
-BASE = "https://pp.example"
 
 
 class _Ctx:
@@ -23,7 +21,7 @@ class _Ctx:
     aws_request_id = "req-1"
 
 
-def alert(kind: str, name: str, pct: str, emails: list[str] | None = None) -> AlertOut:
+def alert(kind: str, name: str, pct: str) -> AlertOut:
     return AlertOut(
         kind=kind,
         product_id=hash(name) % 1000,
@@ -33,8 +31,6 @@ def alert(kind: str, name: str, pct: str, emails: list[str] | None = None) -> Al
         old_price=Decimal("100.00"),
         new_price=Decimal("100.00") * (1 - Decimal(pct) / 100),
         discount_pct=Decimal(pct),
-        emails=emails or [],
-        watch_tokens={e: f"tok-{e.split('@')[0]}" for e in (emails or [])},
     )
 
 
@@ -47,43 +43,27 @@ def test_build_digests_sections_and_recipients() -> None:
         alert("new_deal", "B", "25.0"),
         alert("new_deal", "A", "40.0"),
         alert("price_drop", "C", "30.0"),
-        alert("watch_hit", "C", "30.0", emails=["watcher@example.com", "owner@example.com"]),
         *[alert("retailer_flag", f"F{i:03}", "0.0") for i in range(RETAILER_FLAG_CAP + 5)],
     ]
-    digests = build_digests(result(alerts), ["owner@example.com"], BASE)
-    assert set(digests) == {"owner@example.com", "watcher@example.com"}
+    digests = build_digests(result(alerts), ["owner@example.com", "second@example.com"])
+    assert set(digests) == {"owner@example.com", "second@example.com"}
     owner = digests["owner@example.com"]
     assert [a.name for a in owner.new_deals] == ["A", "B"]  # sorted by discount desc
     assert [a.name for a in owner.price_drops] == ["C"]
     assert len(owner.retailer_flags) == RETAILER_FLAG_CAP and owner.retailer_flags_overflow == 5
-    assert [a.name for a in owner.watch_hits] == ["C"]
     assert owner.subject.startswith("PricePulse: 2 new deals, 1 price drops (ikea, ")
-    watcher = digests["watcher@example.com"]
-    assert watcher.new_deals == [] and [a.name for a in watcher.watch_hits] == ["C"]
-    assert watcher.watcher_only and not owner.watcher_only
-    assert watcher.recipient == "watcher@example.com" and watcher.base_url == BASE
-    text = render_text(watcher)
-    assert f"{BASE}/watches/unsubscribe/tok-watcher" in text
-    assert "You receive this because you confirmed a watch" in text
-    assert f"{BASE}/watches/unsubscribe/tok-watcher" in render_html(watcher)
-    assert "confirmed a watch" not in render_text(owner)
+    assert digests["second@example.com"].new_deals == owner.new_deals
 
 
 def test_build_digests_drops_empty_and_skipped() -> None:
-    assert build_digests(result([], skipped=True), ["o@example.com"], BASE) == {}
-    assert build_digests(result([]), ["o@example.com"], BASE) == {}
-    only_watch = [alert("watch_hit", "C", "30.0", emails=["w@example.com"])]
-    digests = build_digests(result(only_watch), ["o@example.com"], BASE)
-    assert set(digests) == {"w@example.com"}  # owner has nothing -> dropped
-    subject = digests["w@example.com"].subject
-    assert subject.startswith("PricePulse: 1 watched product dropped in price (ikea, ")
+    assert build_digests(result([], skipped=True), ["o@example.com"]) == {}
+    assert build_digests(result([]), ["o@example.com"]) == {}
 
 
 def test_render_templates() -> None:
     digest = build_digests(
         result([alert("new_deal", "KALLAX", "40.0"), alert("price_drop", "BILLY", "30.0")]),
         ["o@example.com"],
-        BASE,
     )["o@example.com"]
     text = render_text(digest)
     assert "NEW DEALS (1)" in text and "KALLAX" in text and "-40.0%" in text
@@ -107,33 +87,12 @@ class _Ses:
 RUN = "raw/ikea/x.json.gz"
 
 
-def test_send_digests_unsubscribe_headers(tmp_path: Path) -> None:
-    """Every digest containing a watch hit carries the recipient's one-click unsubscribe
-    headers, targeting all of the address's watches; an owner-only digest carries none."""
+def test_send_digests_sends_no_list_unsubscribe_headers(tmp_path: Path) -> None:
+    """The digest goes to the owner's configured addresses only: nothing to unsubscribe from."""
     ses = _Ses()
-    alerts = [
-        alert("new_deal", "KALLAX", "40.0"),
-        alert("watch_hit", "BILLY", "30.0", emails=["w@example.com", "o@example.com"]),
-    ]
-    digests = build_digests(result(alerts), ["o@example.com"], BASE)
+    digests = build_digests(result([alert("new_deal", "KALLAX", "40.0")]), ["o@example.com"])
     log = LocalDeliveryLog(tmp_path)
-    assert send_digests(digests, "sender@example.com", ses, log, RUN) == (2, {})
-    by_to = {c["Destination"]["ToAddresses"][0]: c["Content"]["Simple"] for c in ses.calls}
-    owner = by_to["o@example.com"]  # both a new_deal and a watch_hit
-    names = [h["Name"] for h in owner["Headers"]]
-    assert names == ["List-Unsubscribe", "List-Unsubscribe-Post"]
-    assert owner["Headers"][0]["Value"] == f"<{BASE}/watches/unsubscribe-all/tok-o>"
-    assert owner["Headers"][1]["Value"] == "List-Unsubscribe=One-Click"
-    assert by_to["w@example.com"]["Headers"][0]["Value"] == (
-        f"<{BASE}/watches/unsubscribe-all/tok-w>"
-    )
-
-    owner_only = build_digests(result([alert("new_deal", "K", "40.0")]), ["o@example.com"], BASE)
-    ses = _Ses()
-    assert send_digests(owner_only, "sender@example.com", ses, log, "raw/ikea/y.json.gz") == (
-        1,
-        {},
-    )
+    assert send_digests(digests, "sender@example.com", ses, log, RUN) == (1, {})
     assert "Headers" not in ses.calls[0]["Content"]["Simple"]
 
 
@@ -141,8 +100,8 @@ def test_send_digests_isolates_a_rejected_recipient_and_skips_delivered(tmp_path
     """One rejected recipient neither blocks the rest nor raises (a raise would make Lambda
     retry the batch); the failure is returned. A re-invocation for the same run sends only to
     recipients without a delivery marker, so the accepted digest is never resent."""
-    alerts = [alert("watch_hit", "BILLY", "30.0", emails=["a@example.com", "b@example.com"])]
-    digests = build_digests(result(alerts), ["o@example.com"], BASE)
+    alerts = [alert("new_deal", "BILLY", "30.0")]
+    digests = build_digests(result(alerts), ["a@example.com", "b@example.com"])
     log = LocalDeliveryLog(tmp_path)
     ses = _Ses(reject={"a@example.com"})
     sent, failed = send_digests(digests, "sender@example.com", ses, log, RUN)
@@ -178,11 +137,13 @@ def test_run_notify_reports_failures_to_alarms_topic(
     monkeypatch.setattr(
         "pricepulse.services.notify.ses_client", lambda _s: _Ses(reject={"a@example.com"})
     )
-    alerts = [alert("watch_hit", "BILLY", "30.0", emails=["a@example.com", "b@example.com"])]
+    alerts = [alert("new_deal", "BILLY", "30.0")]
+    recipients = ["a@example.com", "b@example.com"]
     settings = Settings(
         ses_sender="sender@example.com",
         alarms_topic_arn="arn:aws:sns:us-east-1:1:alarms",
         raw_local_dir=str(tmp_path),
+        alert_recipients=recipients,
     )
     assert run_notify(result(alerts), settings) == 1
     assert len(published) == 1 and published[0]["TopicArn"] == settings.alarms_topic_arn
@@ -191,7 +152,12 @@ def test_run_notify_reports_failures_to_alarms_topic(
     # Without a topic (local) the failure is loud instead.
     with pytest.raises(RuntimeError, match="1 digest"):
         run_notify(
-            result(alerts), Settings(ses_sender="sender@example.com", raw_local_dir=str(tmp_path))
+            result(alerts),
+            Settings(
+                ses_sender="sender@example.com",
+                raw_local_dir=str(tmp_path),
+                alert_recipients=recipients,
+            ),
         )
 
 
@@ -200,12 +166,9 @@ def test_notify_handler(monkeypatch: pytest.MonkeyPatch) -> None:
     ses = boto3.client("sesv2", region_name="us-east-1")
     ses.create_email_identity(EmailIdentity="sender@example.com")
     boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="pricepulse-test-raw")
-    alerts = [
-        alert("new_deal", "KALLAX", "40.0"),
-        alert("watch_hit", "BILLY", "30.0", emails=["w@example.com"]),
-    ]
+    alerts = [alert("new_deal", "KALLAX", "40.0")]
     monkeypatch.setenv("SES_SENDER", "sender@example.com")
-    monkeypatch.setenv("ALERT_RECIPIENTS", "o@example.com")
+    monkeypatch.setenv("ALERT_RECIPIENTS", "o@example.com,w@example.com")
     monkeypatch.setenv("AWS_REGION", "us-east-1")
     monkeypatch.setenv("RAW_BUCKET", "pricepulse-test-raw")
     event = {"responsePayload": result(alerts).to_dict()}
@@ -218,24 +181,6 @@ def test_notify_handler(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(keys) == 2 and all(k["Key"].startswith("sent/ikea/x/") for k in keys)
     skipped = {"responsePayload": result([], skipped=True).to_dict()}
     assert notify.handler(skipped, _Ctx()) == {"sent": 0}
-
-
-def test_render_confirm_has_both_links() -> None:
-    message = {
-        "kind": "watch_confirm",
-        "email": "w@example.com",
-        "product_id": 7,
-        "product_name": "KALLAX shelf",
-        "product_url": "https://ikea.example/kallax",
-        "min_discount_pct": "10.0",
-        "token": "tok-123",
-    }
-    subject, html, text, unsubscribe = render_confirm(message, BASE)
-    assert subject == "Confirm your PricePulse watch: KALLAX shelf"
-    assert unsubscribe == f"{BASE}/watches/unsubscribe/tok-123"
-    for body in (html, text):
-        assert f"{BASE}/watches/confirm/tok-123" in body and unsubscribe in body
-        assert "KALLAX shelf" in body and "10.0%" in body
 
 
 @mock_aws

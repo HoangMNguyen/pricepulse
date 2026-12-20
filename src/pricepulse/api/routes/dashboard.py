@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from pricepulse.api import deps, queries
-from pricepulse.api.deps import ReadConn, WriteConn
+from pricepulse.api.deps import ReadConn
 from pricepulse.api.schemas import SortKey
-from pricepulse.db import watches
+from pricepulse.domain.sizes import group_sizes
 from pricepulse.sources import SourceError, get_source
 
 router = APIRouter(include_in_schema=False)
@@ -42,17 +42,41 @@ CDN = {
 }
 
 PAGE_SIZE = 50
+DEFAULT_WINDOW = 14  # days: retailer pages open on what dropped within this window
+HOME_TOP = 6  # recent drops per retailer on the home page
+SEARCH_TOP = 10  # results per retailer on the cross-retailer search page
+# Filters behind "More filters"; any of them set keeps that part of the toolbar open.
+MORE_KEYS = (
+    "label",
+    "min_discount",
+    "min_price",
+    "max_price",
+    "flagged_only",
+    "on_sale_only",
+    "include_sold_out",
+)
 
 
 def qs(params: dict[str, Any], **overrides: Any) -> str:
-    """Query string for links: drops None/""/False, renders True as "true"."""
+    """Query string for links: drops None/""/False/[], renders True as "true" and a list as one
+    pair per item."""
     merged = {**params, **overrides}
     kept = {
         k: ("true" if v is True else v)
         for k, v in merged.items()
-        if v is not None and v != "" and v is not False
+        if v is not None and v != "" and v is not False and v != []
     }
-    return urlencode(kept)
+    return urlencode(kept, doseq=True)
+
+
+def thumb(source: str, url: str | None, width: int) -> str:
+    """Template helper: the product image sized by its retailer's CDN."""
+    if not url:
+        return ""
+    try:
+        return get_source(source).image_url(url, width)
+    except SourceError:
+        return url
 
 
 def _number(value: str, name: str, upper: int | None = None) -> Decimal | None:
@@ -79,7 +103,8 @@ def page_params(
     max_price: str = Query("", max_length=20),
     q: str = Query("", max_length=100),
     label: str = Query("", max_length=32),
-    size: str = Query("", max_length=20),
+    size: list[str] = Query([]),
+    dropped_within: Literal["7", "14", "30", "all"] = "14",
     flagged_only: bool = False,
     on_sale_only: bool = False,
     include_sold_out: bool = False,
@@ -93,7 +118,8 @@ def page_params(
         max_price=_number(max_price, "max_price"),
         q=q.strip() or None,
         label=label or None,
-        size=size or None,
+        sizes=queries.clean_sizes(size),
+        dropped_within=None if dropped_within == "all" else int(dropped_within),
         flagged_only=flagged_only,
         on_sale_only=on_sale_only,
         include_sold_out=include_sold_out,
@@ -103,6 +129,14 @@ def page_params(
 
 
 Filters = Annotated[queries.DealFilters, Depends(page_params)]
+
+
+def _window_param(days: int | None) -> str | None:
+    """`dropped_within` as links carry it: the default window is left out, so a retailer's
+    plain URL stays the one address of its default view."""
+    if days == DEFAULT_WINDOW:
+        return None
+    return "all" if days is None else str(days)
 
 
 def template_params(f: queries.DealFilters) -> dict[str, Any]:
@@ -115,11 +149,12 @@ def template_params(f: queries.DealFilters) -> dict[str, Any]:
         "max_price": f.max_price,
         "q": f.q,
         "label": f.label,
-        "size": f.size,
+        "size": list(f.sizes),
         "flagged_only": f.flagged_only,
         "on_sale_only": f.on_sale_only,
         "include_sold_out": f.include_sold_out,
         "sort": f.sort,
+        "dropped_within": _window_param(f.dropped_within),
     }
 
 
@@ -148,16 +183,46 @@ def _layout(source: str) -> str:
 
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request, conn: ReadConn, f: Filters) -> HTMLResponse:
-    """`/` is the retailer picker; `/?source=<code>` is that retailer's deals table."""
+    """`/` is the home page (search, recent drops, retailer cards), `/?q=<text>` searches every
+    retailer, `/?source=<code>` is that retailer's deals table."""
     stats = {s["source"]: s for s in queries.stats(conn)}
     names = {code: get_source(code).name for code in stats}
     base = deps.get_settings().public_base_url
+    if not f.source and f.q:
+        # Rows are keyed `rows`, never `items`: in Jinja `mapping.items` is the dict method.
+        results = {}
+        for code in stats:
+            wide = replace(f, source=code, dropped_within=None, limit=SEARCH_TOP)
+            rows, _, total = queries.list_deals(conn, wide)
+            results[code] = {
+                "rows": rows,
+                "total": total,
+                "layout": _layout(code),
+                "params": template_params(wide),
+            }
+        return _render(
+            request, "search.html", q=f.q, results=results, names=names, canonical=f"{base}/"
+        )
     if not f.source:
-        return _render(request, "landing.html", stats=stats, names=names, canonical=f"{base}/")
+        recent = {}
+        for code in stats:
+            top = queries.DealFilters(source=code, dropped_within=DEFAULT_WINDOW, limit=HOME_TOP)
+            rows, _, total = queries.list_deals(conn, top)
+            recent[code] = {"rows": rows, "total": total}
+        return _render(
+            request,
+            "landing.html",
+            stats=stats,
+            names=names,
+            recent=recent,
+            window=DEFAULT_WINDOW,
+            canonical=f"{base}/",
+        )
     if f.source not in stats:  # an adapter that has never run has no tab yet
         raise HTTPException(404, "unknown source")
     layout = _layout(f.source)
     items, next_cursor, total = queries.list_deals(conn, f)
+    params = template_params(f)
     return _render(
         request,
         "deals.html",
@@ -170,9 +235,17 @@ def index(request: Request, conn: ReadConn, f: Filters) -> HTMLResponse:
         items=items,
         next_cursor=next_cursor,
         total=total,
+        # The same filters without the window: "N in all deals" and the empty-state link.
+        total_all=(
+            queries.count_deals(conn, replace(f, dropped_within=None))
+            if f.dropped_within is not None
+            else total
+        ),
+        window=f.dropped_within,
         categories=[c for c in queries.categories(conn) if c["source"] == f.source],
-        sizes=queries.sizes(conn, f.source),
-        params=template_params(f),
+        size_groups=group_sizes(queries.size_counts(conn, f.source, f.category), f.sizes),
+        params=params,
+        more_active=any(params[k] for k in MORE_KEYS),
         canonical=f"{base}/?source={f.source}",
     )
 
@@ -211,7 +284,7 @@ def docs(request: Request) -> HTMLResponse:
 def robots() -> str:
     base = deps.get_settings().public_base_url
     return (
-        "User-agent: *\nAllow: /\nDisallow: /partials/\nDisallow: /v1/\nDisallow: /watches/\n"
+        "User-agent: *\nAllow: /\nDisallow: /partials/\nDisallow: /v1/\n"
         f"Sitemap: {base}/sitemap.xml\n"
     )
 
@@ -231,50 +304,3 @@ def sitemap(conn: ReadConn) -> Response:
     )
     parts.append("</urlset>")
     return Response("".join(parts), media_type="application/xml")
-
-
-def _watch_status(
-    request: Request, view: watches.WatchView | None, state: str, token: str
-) -> HTMLResponse:
-    if view is None:
-        response = _render(request, "watch_status.html", state="not_found", watch=None, token=token)
-        response.status_code = 404
-        return response
-    return _render(request, "watch_status.html", state=state, watch=view, token=token)
-
-
-# Links in email render a page on GET and mutate on POST: mail scanners prefetch GETs.
-
-
-@router.get("/watches/confirm/{token}", response_class=HTMLResponse)
-def confirm_prompt(request: Request, conn: ReadConn, token: str) -> HTMLResponse:
-    return _watch_status(request, watches.by_token(conn, token), "confirm_prompt", token)
-
-
-@router.post("/watches/confirm/{token}", response_class=HTMLResponse)
-def confirm_watch(request: Request, conn: WriteConn, token: str) -> HTMLResponse:
-    return _watch_status(request, watches.confirm(conn, token), "confirmed", token)
-
-
-@router.get("/watches/unsubscribe/{token}", response_class=HTMLResponse)
-def unsubscribe_prompt(request: Request, conn: ReadConn, token: str) -> HTMLResponse:
-    return _watch_status(request, watches.by_token(conn, token), "unsubscribe_prompt", token)
-
-
-@router.post("/watches/unsubscribe/{token}", response_class=HTMLResponse)
-def unsubscribe_watch(request: Request, conn: WriteConn, token: str) -> HTMLResponse:
-    return _watch_status(request, watches.delete_by_token(conn, token), "unsubscribed", token)
-
-
-@router.get("/watches/unsubscribe-all/{token}", response_class=HTMLResponse)
-def unsubscribe_all_prompt(request: Request, conn: ReadConn, token: str) -> HTMLResponse:
-    return _watch_status(request, watches.by_token(conn, token), "unsubscribe_all_prompt", token)
-
-
-@router.post("/watches/unsubscribe-all/{token}", response_class=HTMLResponse)
-def unsubscribe_all(request: Request, conn: WriteConn, token: str) -> HTMLResponse:
-    """The RFC 8058 one-click target (List-Unsubscribe header): every watch of the address
-    that owns `token` goes, since mail clients present it as "unsubscribe from this sender".
-    The form body is ignored."""
-    view = watches.delete_all_for_token(conn, token)
-    return _watch_status(request, view, "unsubscribed_all", token)

@@ -230,6 +230,9 @@ def test_post_processing_failure_is_retryable_with_alerts(
     result = run_process(key, settings, conn)
     assert result.skipped is False and result.observations_inserted == 0
     assert [a.kind for a in result.alerts] == ["new_deal"]
+    payload = result.to_dict()
+    assert payload["alerts"][0]["new_price"] == "70.00"
+    json.dumps(payload)  # Lambda return value must be JSON-serializable
     with conn.connect() as c:
         assert c.execute(text("SELECT status FROM ingestion_run")).scalar_one() == "succeeded"
         assert c.execute(text("SELECT count(*) FROM alert")).scalar_one() == 1
@@ -320,33 +323,6 @@ def test_history_derived_discount_with_established_baseline(
     assert row.observations_90d == 4
     assert row.reference_price == Decimal("100.00")
     assert row.discount_pct == Decimal("30.0")
-
-
-def test_watch_hit_carries_watcher_email(conn: Engine, settings: Settings) -> None:
-    s = store(settings)
-    k1 = s.put(
-        "raw/ikea/2026-09-01/h.json.gz", synthetic_ikea("100.00", "2026-09-01T13:00:00+00:00")
-    )
-    run_process(k1, settings, conn)
-    with conn.begin() as c:
-        c.execute(
-            text(
-                "INSERT INTO watch (product_id, email, min_discount_pct, token, confirmed_at) "
-                "SELECT id, 'watcher@example.com', 5, 'tok-' || id, now() FROM product"
-            )
-        )
-    k2 = s.put(
-        "raw/ikea/2026-09-02/i.json.gz", synthetic_ikea("90.00", "2026-09-02T13:00:00+00:00")
-    )
-    result = run_process(k2, settings, conn)
-    kinds = sorted(a.kind for a in result.alerts)
-    assert kinds == ["watch_hit"]  # 10% drop is below the global 20% threshold
-    assert result.alerts[0].emails == ["watcher@example.com"]
-    assert result.alerts[0].watch_tokens == {"watcher@example.com": "tok-1"}
-    payload = result.to_dict()
-    assert payload["alerts"][0]["watch_tokens"] == {"watcher@example.com": "tok-1"}
-    assert payload["alerts"][0]["new_price"] == "90.00"
-    json.dumps(payload)  # Lambda return value must be JSON-serializable
 
 
 def test_prune_drops_only_old_partitions(conn: Engine) -> None:

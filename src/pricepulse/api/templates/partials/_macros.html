@@ -1,0 +1,44 @@
+{# Shared by the result rows, the home cards and the product page. #}
+
+{# What the price did last and when: the kind of drop, else a rise, else how long it has held. #}
+{% macro drop(d) -%}
+{%- if d.drop_kind == 'fell' -%}
+<span class="drop">↓ from ${{ '%.2f' % d.price_before }}</span>
+{%- elif d.drop_kind == 'new' -%}
+<span class="drop">newly discounted</span>
+{%- elif d.drop_kind == 'back' -%}
+<span class="drop">back on offer</span>
+{%- elif d.price_before is not none and d.price_before < d.current_price -%}
+<span class="rise">↑ from ${{ '%.2f' % d.price_before }}</span>
+{%- elif d.price_since -%}
+<span class="steady">same price since</span>
+{%- else -%}
+<span class="steady">same price for 90+ days</span>
+{%- endif -%}
+{%- if d.price_since %} <time datetime="{{ d.price_since.isoformat() }}" data-rel>{{ d.price_since.strftime('%Y-%m-%d') }}</time>{% endif -%}
+{%- if d.repeat_offer %} <span class="badge repeat" title="This price was also seen in the 45 days before the drop">repeat offer</span>{% endif -%}
+{%- endmacro %}
+
+{# The colours and in-stock sizes of a product that has variants: "Black, Blue +2 · S, M". #}
+{% macro variants(d) -%}
+{%- set v = d.variants -%}
+{%- if v -%}
+{%- set parts = [] -%}
+{%- set colours = (v.colours or [])|map(attribute='name')|select|list -%}
+{%- if colours -%}
+{%- set more = colours|length - 3 -%}
+{%- set _ = parts.append(colours[:3]|map('title')|join(', ') ~ (' +' ~ more if more > 0 else '')) -%}
+{%- endif -%}
+{%- if v.sizes -%}
+{%- set stocked = v.sizes|selectattr('in_stock')|map(attribute='name')|list -%}
+{%- if not stocked -%}
+{%- set _ = parts.append('no sizes in stock') -%}
+{%- elif stocked|length <= 4 -%}
+{%- set _ = parts.append(stocked|join(', ')) -%}
+{%- else -%}
+{%- set _ = parts.append(stocked|length ~ ' sizes') -%}
+{%- endif -%}
+{%- endif -%}
+{%- if parts %}<small class="variants">{{ parts|join(' · ') }}</small>{% endif -%}
+{%- endif -%}
+{%- endmacro %}

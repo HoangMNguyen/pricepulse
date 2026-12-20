@@ -86,7 +86,7 @@ def _sort_key(sort: str, item: dict) -> object:
     value = item[col]
     if sort in ("discount", "savings", "price_asc", "price_desc"):
         return Decimal(value)
-    if sort == "newest":
+    if sort in ("newest", "recent_drop"):
         return datetime.fromisoformat(value)
     if sort == "ending_soon":
         return date.fromisoformat(value)
@@ -101,7 +101,8 @@ def test_every_sort_walks_all_pages_in_order(client: TestClient, sort: str) -> N
     expected = {
         i["product_id"]
         for i in client.get("/v1/deals", params={"limit": 200}).json()["items"]
-        if sort != "ending_soon" or i["valid_to"] is not None
+        if (sort != "ending_soon" or i["valid_to"] is not None)
+        and (sort != "recent_drop" or i["dropped_at"] is not None)
     }
     assert set(ids) == expected
     assert set(totals) == {len(ids)}, "total must equal the walked count on every page"
@@ -188,35 +189,38 @@ def test_runs_and_stats(client: TestClient) -> None:
     assert stats["uniqlo"]["on_sale"] == 1
 
 
-def test_watch_flow_public_post_keyed_admin(client: TestClient, api_headers: dict) -> None:
-    pid = client.get("/v1/deals", params={"limit": 1}).json()["items"][0]["product_id"]
-    body = {"product_id": pid, "email": "w@example.com", "min_discount_pct": 5}
-    created = client.post("/v1/watches", json=body)  # no key needed
-    assert created.status_code == 202
-    assert created.json() == {"email": "w@example.com", "product_id": pid, "min_discount_pct": "5"}
-    assert client.post("/v1/watches", json=body).status_code == 202  # pending: re-queued, same row
-    assert client.post("/v1/watches", json={**body, "product_id": 999999}).status_code == 404
-    assert client.get("/v1/watches", params={"email": "w@example.com"}).status_code == 401
-    listed = client.get(
-        "/v1/watches", params={"email": "w@example.com"}, headers=api_headers
-    ).json()
-    assert len(listed) == 1 and listed[0]["confirmed_at"] is None
-    wid = listed[0]["id"]
-    assert client.delete(f"/v1/watches/{wid}").status_code == 401
-    assert client.delete(f"/v1/watches/{wid}", headers=api_headers).status_code == 204
-    assert client.delete(f"/v1/watches/{wid}", headers=api_headers).status_code == 404
+def test_watch_routes_are_gone(client: TestClient) -> None:
+    assert client.post("/v1/watches", json={}).status_code == 404
+    assert client.get("/watches/confirm/x").status_code == 404
+    assert "/v1/watches" not in client.get("/openapi.json").json()["paths"]
 
 
-def test_landing_is_retailer_picker(client: TestClient) -> None:
+def test_landing_has_search_recent_drops_and_retailer_cards(client: TestClient) -> None:
     home = client.get("/")
     assert home.status_code == 200 and "<h1>PricePulse</h1>" in home.text
-    assert "<table" not in home.text and "<select" not in home.text and "<form" not in home.text
+    assert tag(home.text, "form", id="site-search")
+    # each retailer's biggest recent drops; the seeded UNIQLO product has none
+    assert tag(home.text, "section", id="recent-ikea") and "KALLAX shelf 12" in home.text
+    assert home.text.count('class="deal-card"') == 6 and "BILLY bookcase" not in home.text
+    assert "Nothing dropped in the last 14 days." in home.text
+    for code in ("ikea", "uniqlo"):
+        assert tag(home.text, "a", class_="retailer-card", href=f"/?source={code}")
     assert 'role="tablist"' not in home.text
-    for code, name in (("ikea", "IKEA US"), ("uniqlo", "UNIQLO US")):
-        card = rf'<a class="retailer-card" href="/\?source={code}">.*?{name}'
-        assert re.search(card, home.text, re.S)
     assert '<link rel="canonical" href="http://localhost:8000/">' in home.text
     assert client.get("/partials/deals", params={"sort": "name"}).status_code == 422
+
+
+def test_search_spans_retailers(client: TestClient) -> None:
+    found = client.get("/", params={"q": "AIRism"})
+    assert found.status_code == 200 and "AIRism tee" in found.text
+    assert tag(found.text, "section", id="deals-uniqlo") and "No matches." in found.text  # IKEA
+    # no window on the search page: the tee has no recent drop, and its link leads to all deals
+    assert (
+        'href="/?source=uniqlo&amp;q=AIRism&amp;sort=discount&amp;dropped_within=all"' in found.text
+    )
+    assert '<meta name="robots" content="noindex">' in found.text
+    both = client.get("/", params={"q": "shelf 1"}).text  # KALLAX shelf 1, 10, 11, 12
+    assert "IKEA US · 4 matches" in both and "UNIQLO US · 0 matches" in both
 
 
 def test_dashboard_renders(client: TestClient) -> None:
@@ -225,7 +229,9 @@ def test_dashboard_renders(client: TestClient) -> None:
     assert 'role="tablist"' in home.text and 'id="deals-ikea"' in home.text
     assert re.search(r'aria-selected="true"[^>]*>(<i[^>]*></i>)?IKEA US', home.text)
     assert tag(home.text, "input", type="hidden", name="source", value="ikea")
-    assert "showing 13 of 13" in home.text and "Biggest % off" in home.text
+    # a retailer page opens on what dropped in the last 14 days (BILLY bookcase did not)
+    assert "showing 12 of 12 dropped in the last 14 days" in home.text
+    assert "13 in all deals" in home.text and "Biggest % off" in home.text
     assert ">Until<" in home.text and "90-day low" not in home.text
     # column headers are links (no JS needed) that toggle the price direction
     assert tag(home.text, "a", class_="sort", href="/?source=ikea&amp;sort=price_asc")
@@ -263,6 +269,10 @@ def test_dashboard_tabs(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> 
     )
     filtered = client.get("/", params={"source": "uniqlo", "min_discount": 5})
     assert tag(filtered.text, "input", type="hidden", name="source", value="uniqlo")
+    # ...and the sizes: they are the other retailer's too
+    sized = client.get("/", params={"source": "uniqlo", "size": "M", "dropped_within": "all"})
+    ikea_tab = tag(sized.text, "a", role="tab", data_retailer="ikea")
+    assert ikea_tab and "size=" not in ikea_tab.group(0)
     for code in ("nope", "acme"):
         missing = client.get("/", params={"source": code}, headers={"accept": "text/html"})
         assert missing.status_code == 404 and "404 · Not found" in missing.text
@@ -305,26 +315,30 @@ def test_variants_and_labels_on_api_and_pages(client: TestClient, seeded_variant
     assert page["total"] == 1 and [i["name"] for i in page["items"]] == ["AIRism tee"]
     assert client.get("/v1/deals", params={"label": "in_store_only"}).json()["total"] == 0
     assert client.get("/v1/deals", params={"label": "bogus"}).status_code == 422
-    assert client.get("/", params={"source": "uniqlo", "label": "bogus"}).status_code == 422
-    # dashboard rows: counts line, label pills, and the toolbar select keeps the state
-    rows = client.get("/", params={"source": "uniqlo", "label": "last_chance"}).text
-    assert '<small class="variants">2 of 5 colours · 2 sizes</small>' in rows  # L is sold out
+    everything = {"source": "uniqlo", "dropped_within": "all"}  # the tee has no recent drop
+    assert client.get("/", params={**everything, "label": "bogus"}).status_code == 422
+    # dashboard rows: colours and in-stock sizes, label pills, and the toolbar keeps the state
+    rows = client.get("/", params={**everything, "label": "last_chance"}).text
+    assert '<small class="variants">Black, Blue · S, M</small>' in rows  # L is sold out
     assert '<span class="badge label last_chance">last chance</span>' in rows
     assert '<span class="badge label select_variants">select colours/sizes</span>' in rows
     assert '<option value="last_chance" selected>last chance</option>' in rows
-    none = client.get("/", params={"source": "uniqlo", "label": "coming_soon"}).text
+    none = client.get("/", params={**everything, "label": "coming_soon"}).text
     assert "AIRism tee" not in none
-    # ?size= is jsonb containment on in-stock sizes; the toolbar lists in-stock sizes in order
+    # ?size= is jsonb containment on in-stock sizes; the toolbar offers the in-stock sizes
     assert client.get("/v1/deals", params={"size": "M"}).json()["total"] == 1
     assert client.get("/v1/deals", params={"size": "L"}).json()["total"] == 0  # sold out
     assert client.get("/v1/deals", params={"size": "XXXL"}).json()["total"] == 0
     assert client.get("/v1/deals", params={"size": "x" * 21}).status_code == 422
-    sized = client.get("/", params={"source": "uniqlo", "size": "M"}).text
-    assert re.search(r'<select name="size">\s*<option value="" >Any</option>', sized)
-    assert re.findall(r'<option value="([^"]+)"[^>]*>\1</option>', sized) == ["S", "M"]
-    assert '<option value="M" selected>M</option>' in sized and "AIRism tee" in sized
-    assert "AIRism tee" not in client.get("/", params={"source": "uniqlo", "size": "L"}).text
-    assert '<select name="size">' not in client.get("/", params={"source": "ikea"}).text
+    # several sizes match products with any of them in stock (L alone is sold out)
+    assert client.get("/v1/deals", params=[("size", "L"), ("size", "M")]).json()["total"] == 1
+    sized = client.get("/", params={**everything, "size": "M"}).text
+    assert tag(sized, "input", type="checkbox", name="size", value="M", checked=None)
+    unticked = tag(sized, "input", type="checkbox", name="size", value="S")
+    assert unticked and "checked" not in unticked.group(0)
+    assert not tag(sized, "input", name="size", value="L") and "AIRism tee" in sized
+    assert "AIRism tee" not in client.get("/", params={**everything, "size": "L"}).text
+    assert 'id="size-picker"' not in client.get("/", params={"source": "ikea"}).text
     # product page: swatch buttons carry the colour's image and in-stock sizes; every size is a
     # chip, sold-out ones dimmed; the retailer link is kept and JS points "Buy this colour"
     page_html = client.get(f"/products/{tee['product_id']}").text
@@ -382,29 +396,31 @@ def test_sold_out_products_hidden_from_deals_by_default(client: TestClient, conn
 
     assert "Gone hoodie" not in names() and {"AIRism tee", "Tote bag"} <= names()
     assert "Gone hoodie" in names(include_sold_out="true")
-    html = client.get("/", params={"source": "uniqlo"}).text
+    everything = {"source": "uniqlo", "dropped_within": "all"}  # none of these dropped recently
+    html = client.get("/", params=everything).text
     assert "Gone hoodie" not in html and tag(html, "input", name="include_sold_out")
-    html = client.get("/", params={"source": "uniqlo", "include_sold_out": "true"}).text
+    html = client.get("/", params={**everything, "include_sold_out": "true"}).text
     assert "Gone hoodie" in html and tag(html, "input", name="include_sold_out", checked=None)
     gone = client.get("/v1/deals", params={"q": "Gone", "include_sold_out": "true"}).json()
     assert client.get(f"/products/{gone['items'][0]['product_id']}").status_code == 200
 
 
 def test_dashboard_sort_and_filters_are_url_state(client: TestClient) -> None:
-    page = client.get("/", params={"sort": "price_asc", "source": "ikea"})
+    everything = {"source": "ikea", "dropped_within": "all"}
+    page = client.get("/", params={**everything, "sort": "price_asc"})
     assert page.status_code == 200
     assert '<option value="price_asc" selected>' in page.text
-    now_cell = r'</td>\s*<td class="num">\$([\d.]+)</td>\s*<td class="num">'
+    now_cell = r'<td class="num" data-col="now">\$([\d.]+)</td>'
     prices = re.findall(now_cell, page.text)
     assert len(prices) == 13 and Decimal(prices[0]) <= Decimal(prices[1])
     assert "showing 13 of 13 · Price: low to high" in page.text
-    baby = client.get("/", params={"source": "ikea", "category": "Baby & kids"})
+    baby = client.get("/", params={**everything, "category": "Baby & kids"})
     assert "showing 6 of 6" in baby.text and baby.text.count("KALLAX shelf") == 6
     assert 'value="Baby &amp; kids" selected' in baby.text
     assert client.get("/", params={"sort": "sideways"}).status_code == 422
     # blank number inputs (what a browser submits for an empty <input type=number>) mean "unset"
     blank = client.get(
-        "/", params={"source": "ikea", "min_price": "", "max_price": "", "min_discount": ""}
+        "/", params={**everything, "min_price": "", "max_price": "", "min_discount": ""}
     )
     assert blank.status_code == 200 and "showing 13 of 13" in blank.text
     assert client.get("/", params={"min_price": "abc"}).status_code == 422
@@ -504,10 +520,6 @@ def test_cache_headers(client: TestClient) -> None:
     assert head.content == b""
     assert client.get("/health").headers["cache-control"] == "no-store"
     assert client.get("/v1/products/999999").headers["cache-control"] == "no-store"
-    assert client.post("/v1/watches", json={}).headers["cache-control"] == "no-store"
-    for path in ("/watches/confirm/nope", "/watches/unsubscribe/nope"):
-        assert client.get(path).headers["cache-control"] == "no-store"
-        assert client.post(path).headers["cache-control"] == "no-store"
 
 
 def test_html_error_pages(client: TestClient) -> None:

@@ -59,7 +59,7 @@ def notify(
     settings = get_settings()
     result = ProcessResult.from_dict(json.loads(key_json.read_text()))
     if dry_run:
-        digests = build_digests(result, settings.alert_recipients, settings.public_base_url)
+        digests = build_digests(result, settings.alert_recipients)
         for to, digest in digests.items():
             typer.echo(f"--- to: {to}\n{render_text(digest)}")
         typer.echo(f"{len(digests)} digest(s) (dry run)")
@@ -68,62 +68,11 @@ def notify(
 
 
 @app.command()
-def mailer(
-    key: str = typer.Option(..., help="outbox key, e.g. outbox/watch_confirm/2026-09-04/<id>.json"),
-    dry_run: bool = typer.Option(False, "--dry-run", help="print the email instead of sending"),
-) -> None:
-    """Send one transactional email from the outbox (what the mailer Lambda does per S3 event)."""
-    from pricepulse.config import get_settings
-    from pricepulse.services.mail import render_confirm, send_outbox_message, ses_client
-    from pricepulse.storage.outbox import make_outbox
-
-    settings = get_settings()
-    outbox = make_outbox(settings)
-    if dry_run:
-        message = outbox.get(key)
-        subject, _html, text, _unsubscribe = render_confirm(message, settings.public_base_url)
-        typer.echo(f"--- to: {message['email']}\nsubject: {subject}\n{text}")
-        return
-    send_outbox_message(outbox, key, settings, ses_client(settings))
-    typer.echo("sent")
-
-
-@app.command()
 def migrate() -> None:
     """alembic upgrade head."""
     from pricepulse.services.migrate import upgrade_head
 
     upgrade_head()
-
-
-@app.command()
-def backup_watches() -> None:
-    """Dump every watch to the raw store (what the backup Lambda does daily); prints the key."""
-    from pricepulse.config import get_settings
-    from pricepulse.db.engine import get_engine
-    from pricepulse.services.backup import backup_watches as run_backup
-
-    key, watches = run_backup(get_settings(), get_engine())
-    typer.echo(key)
-    logging.getLogger(__name__).info("%d watch(es) backed up", watches)
-
-
-@app.command()
-def restore_watches(
-    key: str = typer.Option(..., help="backup key, e.g. backup/watch/2026-09-07/140000.json.gz"),
-    dry_run: bool = typer.Option(False, "--dry-run", help="count what would be restored"),
-) -> None:
-    """Re-insert watches from a backup; existing (product, email) rows are left untouched.
-    Prints the RestoreResult as JSON."""
-    from pricepulse.config import get_settings
-    from pricepulse.db.engine import get_engine
-    from pricepulse.services.backup import restore_watches as run_restore
-    from pricepulse.storage.raw import make_raw_store
-
-    payload = make_raw_store(get_settings()).get(key)
-    with get_engine().begin() as conn:
-        result = run_restore(conn, payload, dry_run=dry_run)
-    typer.echo(json.dumps(result.to_dict(), indent=2))
 
 
 @app.command()

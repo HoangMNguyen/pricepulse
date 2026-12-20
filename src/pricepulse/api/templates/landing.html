@@ -1,21 +1,51 @@
 {% extends "base.html" %}
+{% from "partials/_macros.html" import drop %}
 {% block title %}PricePulse · IKEA US and UNIQLO US price tracking{% endblock %}
 {% block content %}
 <header class="page-head landing-head">
   <h1>PricePulse</h1>
-  <p class="tagline">Daily price tracking for IKEA US and UNIQLO US: real discounts measured against 90-day price history, with email alerts.</p>
+  <p class="tagline">Daily price tracking for IKEA US and UNIQLO US: real discounts measured against 90-day price history.</p>
 </header>
 
-<h2 class="pick">Pick a retailer</h2>
+<form id="site-search" class="search" method="get" action="/">
+  <input type="search" name="q" maxlength="100" required placeholder="Search IKEA and UNIQLO" aria-label="Search IKEA and UNIQLO">
+  <button type="submit">Search</button>
+</form>
+
+{% for code in stats %}
+<section class="recent" id="recent-{{ code }}">
+  <header class="recent-head">
+    <h2><i class="dot {{ code }}" aria-hidden="true"></i>{{ names[code] }} · dropped in the last {{ window }} days</h2>
+    {% if recent[code].total %}<a data-retailer="{{ code }}" href="/?source={{ code }}">See all {{ recent[code].total }} →</a>{% endif %}
+  </header>
+  {% if recent[code].rows %}
+  <div class="deal-cards">
+    {% for d in recent[code].rows %}
+    <a class="deal-card" href="/products/{{ d.product_id }}">
+      {% if d.image_url %}<img src="{{ thumb(d.source, d.image_url, 320) }}" alt="" loading="lazy" decoding="async">{% endif %}
+      <span class="deal-name">{{ d.name }}</span>
+      {% if d.subtitle %}<small class="sub">{{ d.subtitle }}</small>{% endif %}
+      <span class="deal-price"><strong>${{ '%.2f' % d.current_price }}</strong>{% if d.discount_pct > 0 %} <span class="pct">-{{ d.discount_pct }}%</span> <s>${{ '%.2f' % d.reference_price }}</s>{% endif %}</span>
+      <small class="deal-drop">{{ drop(d) }}</small>
+    </a>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="fine">Nothing dropped in the last {{ window }} days.</p>
+  {% endif %}
+</section>
+{% endfor %}
+
+<h2 class="pick">Browse a retailer</h2>
 <div class="retailers">
   {% for code, s in stats.items() %}
-  <a class="retailer-card" href="/?source={{ code }}">
+  <a class="retailer-card" href="/?source={{ code }}" data-retailer="{{ code }}">
     <span class="card-title"><i class="dot {{ code }}" aria-hidden="true"></i>{{ names[code] }}</span>
     <span class="card-stats">
       <span><strong>{{ s.products }}</strong> products</span>
       <span><strong class="on-sale">{{ s.on_sale }}</strong> on sale</span>
     </span>
-    <span class="card-foot">{% if s.last_run_at %}checked {{ s.last_run_at.strftime('%Y-%m-%d %H:%M UTC') }}{% else %}not checked yet{% endif %}{% if s.last_run_status and s.last_run_status != 'succeeded' %} · <span class="err">last run {{ s.last_run_status }}</span>{% endif %}</span>
+    <span class="card-foot">{% if s.last_run_at %}checked <time datetime="{{ s.last_run_at.isoformat() }}" data-rel>{{ s.last_run_at.strftime('%Y-%m-%d %H:%M UTC') }}</time>{% else %}not checked yet{% endif %}{% if s.last_run_status and s.last_run_status != 'succeeded' %} · <span class="err">last run {{ s.last_run_status }}</span>{% endif %}</span>
   </a>
   {% endfor %}
 </div>
