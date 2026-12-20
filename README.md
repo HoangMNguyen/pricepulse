@@ -6,9 +6,10 @@ Daily price history and deal discovery for IKEA US and UNIQLO US.
 
 [![CI](https://github.com/HoangMNguyen/pricepulse/actions/workflows/ci.yml/badge.svg)](https://github.com/HoangMNguyen/pricepulse/actions/workflows/ci.yml)
 
-![PricePulse deals dashboard showing retailer filters and price comparisons](docs/img/deals.webp)
+![PricePulse retailer page listing recent price drops with filters and price comparisons](docs/img/deals.webp)
 
-*Filter a retailer's current listings by price, discount, category and availability.*
+*A retailer page opens on products whose price dropped in the last 14 days; filter by category,
+size, price and availability.*
 
 ## Features
 
