@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -54,6 +54,12 @@ def synthetic_ikea(price: str, fetched_at: str, list_price: str | None = None) -
 
 def store(settings: Settings) -> LocalRawStore:
     return LocalRawStore(settings.raw_local_dir)
+
+
+def days_ago(days: int) -> str:
+    """`fetched_at` for a payload fetched `days` days ago. The summary measures its 90-day
+    statistics from now(), so an observation they must count cannot carry a fixed date."""
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat()
 
 
 def test_process_is_idempotent_per_key(conn: Engine, settings: Settings) -> None:
@@ -261,12 +267,9 @@ def test_new_deal_alert_from_retailer_list_price(conn: Engine, settings: Setting
 
 def test_price_drop_across_two_runs(conn: Engine, settings: Settings) -> None:
     s = store(settings)
-    k1 = s.put(
-        "raw/ikea/2026-09-01/d.json.gz", synthetic_ikea("100.00", "2026-09-01T13:00:00+00:00")
-    )
-    k2 = s.put(
-        "raw/ikea/2026-09-02/e.json.gz", synthetic_ikea("70.00", "2026-09-02T13:00:00+00:00")
-    )
+    first, second = days_ago(2), days_ago(1)
+    k1 = s.put(f"raw/ikea/{first[:10]}/d.json.gz", synthetic_ikea("100.00", first))
+    k2 = s.put(f"raw/ikea/{second[:10]}/e.json.gz", synthetic_ikea("70.00", second))
     assert run_process(k1, settings, conn).alerts == []
     result = run_process(k2, settings, conn)
     kinds = [a.kind for a in result.alerts]
@@ -295,19 +298,16 @@ def test_history_derived_discount_with_established_baseline(
     conn: Engine, settings: Settings
 ) -> None:
     s = store(settings)
-    for day in (1, 2, 3):
+    for age in (4, 3, 2):
+        fetched = days_ago(age)
         run_process(
-            s.put(
-                f"raw/ikea/2026-09-0{day}/f.json.gz",
-                synthetic_ikea("100.00", f"2026-09-0{day}T13:00:00+00:00"),
-            ),
+            s.put(f"raw/ikea/{fetched[:10]}/f.json.gz", synthetic_ikea("100.00", fetched)),
             settings,
             conn,
         )
+    fetched = days_ago(1)
     run_process(
-        s.put(
-            "raw/ikea/2026-09-04/g.json.gz", synthetic_ikea("70.00", "2026-09-04T13:00:00+00:00")
-        ),
+        s.put(f"raw/ikea/{fetched[:10]}/g.json.gz", synthetic_ikea("70.00", fetched)),
         settings,
         conn,
     )
