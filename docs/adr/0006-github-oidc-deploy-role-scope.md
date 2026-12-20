@@ -83,5 +83,7 @@ The text above is the decision as first recorded. Three things changed:
   single cost budget. `infra/bootstrap` owns only the boundary and keeps its state in that
   bucket under `bootstrap/`; this stack reads the OIDC provider by ARN and never creates it.
 
-This narrows the gap recorded under Consequences: outside this stack the role keeps only the
-list and log-delivery actions that have no resource-level permission.
+This narrows the gap recorded under Consequences: outside this stack the role keeps only
+actions that have no resource-level permission. Those are list and describe calls, API
+Gateway's log-delivery writes including `logs:PutResourcePolicy`, `acm:RequestCertificate`
+(conditioned on this stack's hostnames and DNS validation) and `iam:CreateServiceLinkedRole`.
