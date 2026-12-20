@@ -87,8 +87,14 @@ def _ingest_ikea_fixture(engine: Engine, settings: Settings) -> ProcessResult:
                 "url": "offers",
                 "status": 200,
                 "body": json.loads((FIXTURES / "ikea_offers.json").read_text()),
-            }
+            },
         ],
+        "stock": {
+            "zip": "19145",
+            "delivery": {"00473546": ["HIGH_IN_STOCK", "Available for delivery"]},
+            "stores": [],
+            "requests": 1,
+        },
     }
     key = LocalRawStore(settings.raw_local_dir).put("raw/ikea/2027-03-15/r.json.gz", raw)
     return run_process(key, settings, engine)
@@ -116,6 +122,8 @@ def test_full_ingestion_as_app_rw(app_rw_engine: Engine, settings: Settings) -> 
     assert result.products_seen == 5 and result.observations_inserted == 5
     with app_rw_engine.connect() as c:
         assert c.execute(text("SELECT count(*) FROM product_price_summary")).scalar() == 5
+        assert c.execute(text("SELECT count(*) FROM product_stock")).scalar() == 1
+        assert c.execute(text("SELECT count(*) FROM stock_place")).scalar() == 1
         assert c.execute(
             text("SELECT to_regclass('price_observation_2027_03') IS NOT NULL")
         ).scalar()
@@ -132,6 +140,10 @@ def test_api_queries_run_as_app_ro(
         items, _, total = queries.list_deals(c, queries.DealFilters())
         assert len(items) == 5 and total == 5
         assert queries.stats(c) and queries.categories(c)
+        assert queries.stock_places(c, "ikea") == [
+            {"place": "delivery", "name": "19145", "products": 1}
+        ]
+        assert queries.count_deals(c, queries.DealFilters(stock=("delivery",))) == 1
         assert queries.get_history(c, items[0]["product_id"], 730)  # price_observation itself
     with app_ro_engine.connect() as c, pytest.raises(Exception, match="permission denied"):
         c.execute(text("INSERT INTO source (code, name, base_url) VALUES ('x', 'x', 'x')"))

@@ -292,13 +292,14 @@ button, [type=submit], [type=button], [role=button] { border-radius: 999px; }
 #filters-count:not(:empty)::after { content: ")"; }
 html.js #filters:not([data-more]) .more { display: none; }
 
-/* "My sizes": a <details> that looks like a select and opens a panel of grouped checkboxes */
+/* "My sizes" and "In stock at": a <details> that looks like a select and opens a panel of
+   grouped checkboxes */
 .toolbar .picker { position: relative; display: block; align-self: flex-end; }
 .toolbar .picker > summary { display: inline-flex; align-items: center; gap: .4rem; box-sizing: border-box; height: 32px; margin: 0; padding: 0 .6rem 0 .65rem; border: 1px solid var(--field-border); border-radius: var(--pico-border-radius); background: var(--glass-strong); font-size: .9rem; line-height: 30px; color: var(--text); white-space: nowrap; }
 .toolbar .picker > summary::after { float: none; margin: 0; transform: none; }
 .toolbar .picker[open] > summary { margin: 0; border-color: var(--accent); }
 .toolbar .picker[open] > summary::after { transform: rotate(180deg); }
-#size-count:not(:empty) { display: inline-flex; align-items: center; justify-content: center; min-width: 1.15rem; height: 1.15rem; padding: 0 .3rem; border-radius: 999px; background: var(--accent); font-size: .68rem; font-weight: 600; line-height: 1; color: var(--on-accent); }
+:is(#size-count, #stock-count):not(:empty) { display: inline-flex; align-items: center; justify-content: center; min-width: 1.15rem; height: 1.15rem; padding: 0 .3rem; border-radius: 999px; background: var(--accent); font-size: .68rem; font-weight: 600; line-height: 1; color: var(--on-accent); }
 /* The panel hangs below the toolbar, whose own blur hides the page from it: an opaque base
    under the glass keeps the rows behind from showing through. */
 .picker-panel { position: absolute; top: calc(100% + .4rem); left: 0; z-index: 6; box-sizing: border-box; width: min(27rem, 88vw); max-height: min(60vh, 26rem); overflow: auto; padding: .75rem .85rem .2rem; border-radius: 16px; background: linear-gradient(var(--glass-strong), var(--glass-strong)), var(--bg); }
@@ -307,18 +308,26 @@ html.js #filters:not([data-more]) .more { display: none; }
 .picker-panel .chip { height: 28px; font-size: .78rem; }
 /* Pico lays out a <small> after an input as block helper text; here it is the count in the chip. */
 .picker-panel .chip small { display: inline; width: auto; margin: 0; font-size: .7rem; color: var(--muted); }
+/* "In stock at" lists a retailer's stores under their state: the heading stands to the left of
+   its stores (floated, a legend is laid out as the fieldset's first flex item). The panel is
+   wide, so it hangs from the toolbar's right edge, not from the control: it cannot leave the
+   page wherever the control wraps to. */
+#stock-picker { position: static; }
+#stock-picker .picker-panel { right: .85rem; left: auto; width: min(34rem, calc(100% - 1.7rem)); }
+#stock-picker legend { float: left; width: auto; min-width: 1.9rem; margin: 0; line-height: 28px; }
+.picker-note { margin: 0 0 .55rem; font-size: .72rem; color: var(--muted); }
 
 /* ---- active filters and the line above the results ---- */
 .active-filters-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin: 0 0 .6rem; }
 .active-filters-wrap:not(:has(.chip:not([hidden]))) { display: none; }
 .active-filters { display: contents; }
 a.chip { text-decoration: none; }
-.chip.remove, .chip.clear, #use-my-sizes { height: 28px; padding: 0 .65rem; font-size: .78rem; line-height: 1; }
+.chip.remove, .chip.clear, .use-mine { height: 28px; padding: 0 .65rem; font-size: .78rem; line-height: 1; }
 .chip.remove:hover { border-color: var(--red); color: var(--red); }
 .chip.clear { border-style: dashed; background: transparent; color: var(--muted); }
 .chip.clear:hover { border-color: var(--text); color: var(--text); }
-#use-my-sizes { border-color: var(--accent); background: var(--accent-soft); box-shadow: none; font-weight: 600; color: var(--accent-strong); }
-#use-my-sizes[hidden] { display: none; }
+.use-mine { border-color: var(--accent); background: var(--accent-soft); box-shadow: none; font-weight: 600; color: var(--accent-strong); }
+.use-mine[hidden] { display: none; }
 .results-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: .4rem 1rem; margin: 0 0 .45rem; }
 .summary { margin: 0 0 0 .1rem; font-size: .78rem; color: var(--muted); }
 .results-head .summary { flex: 1 1 20rem; }
@@ -362,6 +371,33 @@ td[data-col=until] { white-space: nowrap; color: var(--muted); }
 button.more { margin: .25rem 0; padding: .35rem 1.25rem; font-size: .85rem; }
 .htmx-indicator { display: none; }
 .htmx-request .htmx-indicator { display: inline; }
+
+/* ---- stock per place: a mark that does not rely on colour alone. A green dot when it can be
+   had there, an amber diamond when there is a catch, a hollow dot when not. On a row the place
+   is only named, so one that is out is also struck. ---- */
+.stock { display: flex; flex-wrap: wrap; gap: .1rem .75rem; margin-top: .25rem; font-size: .75rem; }
+.at { display: inline-flex; align-items: center; gap: .3rem; color: var(--text); white-space: nowrap; }
+.at::before { content: ""; flex: none; box-sizing: border-box; width: .5rem; height: .5rem; border-radius: 50%; background: var(--good); }
+.at:is(.low, .limited, .order)::before { border-radius: 1px; background: var(--amber); transform: rotate(45deg) scale(.85); }
+.at:is(.out, .not_sold) { color: var(--muted); }
+.at:is(.out, .not_sold)::before { border: 1px solid var(--muted); background: transparent; }
+.stock .at:is(.out, .not_sold) { text-decoration: line-through; }
+.stock .stores { color: var(--muted); white-space: nowrap; }
+.stock-list { display: grid; gap: .15rem; margin: 0 0 .3rem; padding: 0; }
+.stock-list li { margin: 0; list-style: none; white-space: normal; }
+.stock-list small, #stock > p small { margin-left: .2rem; color: var(--muted); }
+/* The product page: delivery, the visitor's own stores, then every store that has it side by
+   side and the others folded away. */
+#stock > p { margin: 0 0 .3rem; }
+#stock > p.at { display: flex; white-space: normal; }
+#stock > p.at small { flex: none; }
+#my-stores { font-size: inherit; }
+#my-stores[hidden] { display: none; }
+.stores-sum { font-weight: 600; }
+.stock-list.have { display: flex; flex-wrap: wrap; gap: .15rem 1rem; }
+.stock-rest { margin: 0 0 .3rem; padding: 0; border: 0; }
+.stock-rest > summary { font-size: .85rem; color: var(--muted); }
+.stock-rest > .stock-list { margin-top: .3rem; }
 
 /* ---- badges ---- */
 .badge { display: inline-block; margin-left: .3rem; padding: .05rem .5rem; border-radius: 999px; font-size: .7rem; font-weight: 600; line-height: 1.4; vertical-align: middle; white-space: nowrap; }
@@ -452,6 +488,9 @@ article > header h2 { margin: 0; font-size: 1.2rem; }
   .toolbar .picker > summary { display: flex; }
   .toolbar .picker > summary::after { margin-left: auto; }
   .picker-panel { position: static; width: auto; max-height: none; margin-top: .4rem; box-shadow: none; }
+  #stock-picker .picker-panel { width: auto; max-height: 50vh; }
+  /* A product's stores get the full width under their label, not the narrow value column. */
+  #stock { grid-column: 1 / -1; }
 
   /* Results: one compact block per product (image, name, price line, what the price did)
      instead of a table that scrolls sideways. The header row stays for screen readers. */

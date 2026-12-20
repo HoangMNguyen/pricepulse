@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import Engine, text
 
+from pricepulse.api import queries
 from pricepulse.config import Settings
 from pricepulse.db import repo
 from pricepulse.services.ingest import run_process
@@ -50,6 +51,23 @@ def synthetic_ikea(price: str, fetched_at: str, list_price: str | None = None) -
     else:
         sp.pop("previous", None)
     return raw
+
+
+DELIVERABLE = ["HIGH_IN_STOCK", "Available for delivery"]
+CONSHOHOCKEN, PARAMUS = "Conshohocken, PA", "Paramus, NJ"
+
+
+def ikea_stock(delivery: list[str], stores: dict[str, tuple[str, dict[str, list]]]) -> dict:
+    """A payload's `stock` as the IKEA adapter keeps it: the items deliverable to the ZIP code
+    and, per store code, the store's name and its [status, prefix, suffix] per item."""
+    return {
+        "zip": "19145",
+        "delivery": dict.fromkeys(delivery, DELIVERABLE),
+        "stores": [
+            {"store": code, "name": name, "items": items} for code, (name, items) in stores.items()
+        ],
+        "requests": 0,
+    }
 
 
 def store(settings: Settings) -> LocalRawStore:
@@ -107,7 +125,7 @@ def test_variants_and_labels_are_stored_and_overwritten(conn: Engine, settings: 
         ikea = c.execute(
             text("SELECT variants, labels FROM product WHERE external_id = '00434277'")
         ).one()
-        assert ikea.variants is None and ikea.labels == ["last_chance", "in_store_only"]
+        assert ikea.variants is None and ikea.labels == ["last_chance", "in_store_offer"]
     # next run: one colour left, flags gone -> the current-state columns are overwritten
     item = next(
         i
@@ -183,6 +201,90 @@ def test_older_payload_processed_later_does_not_hide_the_catalog(
         assert c.execute(text("SELECT count(*) FROM product WHERE name LIKE 'OLD %'")).scalar() == 0
         seen = c.execute(text("SELECT DISTINCT last_seen_at FROM product")).scalars().all()
         assert seen == [datetime.fromisoformat("2026-09-05T13:00:00+00:00")]
+
+
+def test_stock_mirrors_the_latest_payload(conn: Engine, settings: Settings) -> None:
+    """`product_stock` holds what the newest payload says per product and place. A place the
+    next payload has no answer for goes with the old rows, and an older payload processed
+    later writes nothing."""
+    s = store(settings)
+    first, second = days_ago(2), days_ago(1)
+    day1 = ikea_raw(first)
+    day1["stock"] = ikea_stock(
+        ["00473546", "00434277"],
+        {
+            "211": (
+                CONSHOHOCKEN,
+                {
+                    "00473546": ["HIGH_IN_STOCK", "In stock in ", ""],
+                    "00434277": ["NOT_SOLD", "Not sold at ", ""],
+                },
+            ),
+            "409": (PARAMUS, {"00473546": ["LOW_IN_STOCK", "Running low in ", ""]}),
+        },
+    )
+
+    def rows() -> list[tuple[str, str, str]]:
+        with conn.connect() as c:
+            found = c.execute(
+                text(
+                    "SELECT p.external_id, k.place, k.status FROM product_stock k "
+                    "JOIN product p ON p.id = k.product_id ORDER BY 1, 2"
+                )
+            )
+            return [tuple(r) for r in found]
+
+    run_process(s.put(f"raw/ikea/{first[:10]}/s1.json.gz", day1), settings, conn)
+    assert rows() == [
+        ("00434277", "211", "not_sold"),
+        ("00434277", "delivery", "in_stock"),
+        ("00473546", "211", "in_stock"),
+        ("00473546", "409", "low"),
+        ("00473546", "delivery", "in_stock"),
+    ]
+    with conn.connect() as c:
+        assert queries.stock_places(c, "ikea") == [
+            {"place": "delivery", "name": "19145", "products": 2},
+            {"place": "211", "name": CONSHOHOCKEN, "products": 1},  # not sold is not in stock
+            {"place": "409", "name": PARAMUS, "products": 1},
+        ]
+
+    # the next day only store 211 answers, and only for one product
+    day2 = ikea_raw(second)
+    back = {"00473546": ["OUT_OF_STOCK", "Back in ", " in 1 week"]}
+    day2["stock"] = ikea_stock(["00473546"], {"211": (CONSHOHOCKEN, back)})
+    run_process(s.put(f"raw/ikea/{second[:10]}/s2.json.gz", day2), settings, conn)
+    assert rows() == [("00473546", "211", "out"), ("00473546", "delivery", "in_stock")]
+    with conn.connect() as c:
+        row = c.execute(
+            text("SELECT place_name, note, checked_at FROM product_stock WHERE place = '211'")
+        ).one()
+    assert (row.place_name, row.note) == (CONSHOHOCKEN, "Back in Conshohocken, PA in 1 week")
+    assert row.checked_at == datetime.fromisoformat(second)
+
+    # day 1 again, processed late: the source's stock already comes from a newer payload
+    run_process(s.put(f"raw/ikea/{first[:10]}/late.json.gz", day1), settings, conn)
+    assert rows() == [("00473546", "211", "out"), ("00473546", "delivery", "in_stock")]
+    with conn.connect() as c:
+        ids = dict(c.execute(text("SELECT external_id, id FROM product")).all())
+        product = queries.get_product(c, ids["00473546"])
+        shown = [(k["place"], k["status"]) for k in product["stock"]]
+        assert shown == [("delivery", "in_stock"), ("211", "out")]
+        assert (product["stores_checked"], product["stores_in_stock"]) == (1, 0)
+        assert queries.get_product(c, ids["00434277"])["stock"] == []
+        assert queries.stock_places(c, "ikea") == [
+            {"place": "delivery", "name": "19145", "products": 1},
+            {"place": "211", "name": CONSHOHOCKEN, "products": 0},
+        ]
+        assert queries.count_deals(c, queries.DealFilters(source="ikea", stock=("409",))) == 0
+        assert queries.count_deals(c, queries.DealFilters(source="ikea", stock=("delivery",))) == 1
+
+    # a payload without a stock stage (switched off, or it failed) leaves the source with none
+    third = days_ago(0)
+    run_process(s.put(f"raw/ikea/{third[:10]}/s3.json.gz", ikea_raw(third)), settings, conn)
+    assert rows() == []
+    with conn.connect() as c:
+        assert queries.stock_places(c, "ikea") == []
 
 
 def test_short_catalog_fails_before_publishing(conn: Engine, settings: Settings) -> None:

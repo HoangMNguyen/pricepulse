@@ -11,6 +11,13 @@ SortKey = Literal[
 ]
 
 
+class StockOut(BaseModel):
+    place: str  # "delivery", or the retailer's store code
+    name: str  # the ZIP code, or the store's name
+    status: Literal["in_stock", "low", "limited", "order", "out", "not_sold"]
+    note: str | None  # the retailer's own sentence
+
+
 class DealOut(BaseModel):
     product_id: int
     source: str
@@ -48,6 +55,11 @@ class DealOut(BaseModel):
     drop_kind: Literal["fell", "new", "back"] | None
     dropped_at: datetime | None  # price_since when drop_kind is set
     repeat_offer: bool  # a `fell` whose new price was already seen in the 45 days before it
+    # Stock at the last run. On a list: delivery and the places asked for with `stock`; on a
+    # product: every place checked. A place that is not listed there is unknown.
+    stock: list[StockOut]
+    stores_checked: int  # stores the retailer answered for at the last run
+    stores_in_stock: int  # how many of them have it
 
 
 class DealsPage(BaseModel):

@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from pricepulse.api import deps, queries
 from pricepulse.api.deps import ReadConn
 from pricepulse.api.schemas import SortKey
+from pricepulse.domain.places import group_places
 from pricepulse.domain.sizes import group_sizes
 from pricepulse.sources import SourceError, get_source
 
@@ -104,6 +105,7 @@ def page_params(
     q: str = Query("", max_length=100),
     label: str = Query("", max_length=32),
     size: list[str] = Query([]),
+    stock: list[str] = Query([]),
     dropped_within: Literal["7", "14", "30", "all"] = "14",
     flagged_only: bool = False,
     on_sale_only: bool = False,
@@ -119,6 +121,7 @@ def page_params(
         q=q.strip() or None,
         label=label or None,
         sizes=queries.clean_sizes(size),
+        stock=queries.clean_places(stock),
         dropped_within=None if dropped_within == "all" else int(dropped_within),
         flagged_only=flagged_only,
         on_sale_only=on_sale_only,
@@ -150,6 +153,7 @@ def template_params(f: queries.DealFilters) -> dict[str, Any]:
         "q": f.q,
         "label": f.label,
         "size": list(f.sizes),
+        "stock": list(f.stock),
         "flagged_only": f.flagged_only,
         "on_sale_only": f.on_sale_only,
         "include_sold_out": f.include_sold_out,
@@ -223,6 +227,7 @@ def index(request: Request, conn: ReadConn, f: Filters) -> HTMLResponse:
     layout = _layout(f.source)
     items, next_cursor, total = queries.list_deals(conn, f)
     params = template_params(f)
+    places = queries.stock_places(conn, f.source)
     return _render(
         request,
         "deals.html",
@@ -244,6 +249,8 @@ def index(request: Request, conn: ReadConn, f: Filters) -> HTMLResponse:
         window=f.dropped_within,
         categories=[c for c in queries.categories(conn) if c["source"] == f.source],
         size_groups=group_sizes(queries.size_counts(conn, f.source, f.category), f.sizes),
+        stock_groups=group_places(places),
+        place_names={p["place"]: p["name"] for p in places},
         params=params,
         more_active=any(params[k] for k in MORE_KEYS),
         canonical=f"{base}/?source={f.source}",

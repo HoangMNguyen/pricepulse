@@ -5,7 +5,7 @@
   <h1>Current deals</h1>
   <nav class="tabs" role="tablist" aria-label="Retailer">
     {% for code in tabs %}
-    <a role="tab" aria-selected="{{ 'true' if code == source else 'false' }}" class="pill" data-retailer="{{ code }}" href="/?{{ qs(params, source=code, category=None, size=None, cursor=None) }}"><i class="dot {{ code }}" aria-hidden="true"></i>{{ names[code] }}<small>{{ stats[code].on_sale }} on sale</small></a>
+    <a role="tab" aria-selected="{{ 'true' if code == source else 'false' }}" class="pill" data-retailer="{{ code }}" href="/?{{ qs(params, source=code, category=None, size=None, stock=None, cursor=None) }}"><i class="dot {{ code }}" aria-hidden="true"></i>{{ names[code] }}<small>{{ stats[code].on_sale }} on sale</small></a>
     {% endfor %}
   </nav>
 </header>
@@ -42,6 +42,24 @@
       <fieldset><legend>{{ group }}</legend>
         {% for name, n in sizes %}
         <label class="chip"><input type="checkbox" id="size-{{ group|lower|replace(' ', '-')|replace('&', 'and') }}-{{ loop.index }}" name="size" value="{{ name }}" {% if name in params.size %}checked{% endif %}>{{ name }} <small>{{ n }}</small></label>
+        {% endfor %}
+      </fieldset>
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+  {# Its options are the places of the retailer's last check, whatever the other filters:
+     delivery, then the stores under their state. #}
+  {% if stock_groups %}
+  <details class="ctl secondary picker" id="stock-picker">
+    <summary><span>In stock at</span><b id="stock-count">{{ params.stock|length or '' }}</b></summary>
+    <div class="picker-panel">
+      <p class="picker-note">Any of the places you tick, at the last check</p>
+      {% for heading, places in stock_groups %}
+      <fieldset><legend>{{ heading }}</legend>
+        {% for p in places %}
+        {% set delivery = p.place == 'delivery' %}
+        <label class="chip"><input type="checkbox" id="stock-{{ p.place }}" name="stock" value="{{ p.place }}" data-label="{{ 'Delivery' if delivery else p.name }}" {% if p.place in params.stock %}checked{% endif %}>{{ 'ZIP ' ~ p.name if delivery else p.name|city }} <small>{{ p.products }}</small></label>
         {% endfor %}
       </fieldset>
       {% endfor %}
@@ -88,14 +106,17 @@
 {%- endmacro %}
 <div class="active-filters-wrap" hx-select="#deals-wrap > *" hx-target="#deals-wrap" hx-swap="innerHTML" hx-push-url="true" hx-indicator="#deals-wrap">
   <p id="active-filters" class="active-filters" hx-swap-oob="innerHTML">
-    {% set others = params.q or params.category or params.size or params.label or params.min_discount
+    {% set others = params.q or params.category or params.size or params.stock or params.label or params.min_discount
        or params.min_price is not none or params.max_price is not none
        or params.flagged_only or params.on_sale_only or params.include_sold_out %}
     {% if params.q %}{{ chip('Search: "' ~ params.q ~ '"', qs(params, q=None, cursor=None)) }}{% endif %}
     {% if params.category %}{{ chip('Category: ' ~ params.category, qs(params, category=None, cursor=None)) }}{% endif %}
     {% if window %}{{ chip('Dropped: last ' ~ window ~ ' days', qs(params, dropped_within='all', cursor=None)) }}{% endif %}
     {% for name in params.size %}
-    <a class="chip remove" data-size-remove="{{ name }}" href="/?{{ qs(params, size=params.size|reject('equalto', name)|list, cursor=None) }}" hx-get="/?{{ qs(params, size=params.size|reject('equalto', name)|list, cursor=None) }}">Size: {{ name }} ×</a>
+    <a class="chip remove" data-pick-remove="size" href="/?{{ qs(params, size=params.size|reject('equalto', name)|list, cursor=None) }}" hx-get="/?{{ qs(params, size=params.size|reject('equalto', name)|list, cursor=None) }}">Size: {{ name }} ×</a>
+    {% endfor %}
+    {% for place in params.stock %}
+    <a class="chip remove" data-pick-remove="stock" href="/?{{ qs(params, stock=params.stock|reject('equalto', place)|list, cursor=None) }}" hx-get="/?{{ qs(params, stock=params.stock|reject('equalto', place)|list, cursor=None) }}">In stock: {{ 'Delivery' if place == 'delivery' else place_names.get(place, place) }} ×</a>
     {% endfor %}
     {% if params.label %}{{ chip('Label: ' ~ label_names[params.label], qs(params, label=None, cursor=None)) }}{% endif %}
     {% if params.min_discount %}{{ chip('At least ' ~ params.min_discount ~ '% off', qs(params, min_discount=None, cursor=None)) }}{% endif %}
@@ -105,10 +126,11 @@
     {% if params.on_sale_only %}{{ chip('On sale', qs(params, on_sale_only=None, cursor=None)) }}{% endif %}
     {% if params.include_sold_out %}{{ chip('Including sold out', qs(params, include_sold_out=None, cursor=None)) }}{% endif %}
     {% if others or (window and params.dropped_within) %}
-    <a class="chip clear" data-clear-sizes href="/?{{ qs({'source': source, 'sort': params.sort}) }}" hx-get="/?{{ qs({'source': source, 'sort': params.sort}) }}">Clear all</a>
+    <a class="chip clear" data-clear-picks href="/?{{ qs({'source': source, 'sort': params.sort}) }}" hx-get="/?{{ qs({'source': source, 'sort': params.sort}) }}">Clear all</a>
     {% endif %}
   </p>
-  <button type="button" id="use-my-sizes" class="chip" hidden></button>
+  <button type="button" class="chip use-mine" data-use="size" data-text="Use my sizes" hidden></button>
+  <button type="button" class="chip use-mine" data-use="stock" data-text="Use my places" hidden></button>
 </div>
 
 <div class="results-head">

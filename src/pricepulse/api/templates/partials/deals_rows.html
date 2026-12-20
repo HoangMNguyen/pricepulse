@@ -1,4 +1,4 @@
-{% from "partials/_macros.html" import drop, variants %}
+{% from "partials/_macros.html" import drop, stock_chips, variants %}
 {% for d in items %}
 <tr>
   <td class="img" data-col="img">{% if d.image_url %}<img src="{{ thumb(d.source, d.image_url, 320) }}" alt="" loading="lazy" decoding="async" class="thumb">{% endif %}</td>
@@ -11,6 +11,7 @@
     {% if d.days_left is not none and d.days_left <= 7 %}<span class="badge ends">ends in {{ d.days_left }}d</span>{% endif %}
     {% for l in d.labels %}<span class="badge label {{ l }}">{{ label_names[l] }}</span>{% endfor %}
     {% set tag = tag_name(d.retailer_tag) %}{% if tag %}<span class="badge tag">{{ tag }}</span>{% endif %}
+    {{ stock_chips(d) }}
   </td>
   <td class="num" data-col="now">${{ '%.2f' % d.current_price }}</td>
   {% if layout == 'list_price' %}

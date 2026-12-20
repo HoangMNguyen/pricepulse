@@ -1,5 +1,6 @@
-"""Adapter contract. `fetch` does network I/O and returns the verbatim raw payload;
-`parse` is pure so it can be unit-tested from fixtures and re-run over stored raw data."""
+"""Adapter contract. `fetch` does network I/O and returns the raw payload: every response
+verbatim, except where an adapter documents that it keeps part of one. `parse` is pure so it
+can be unit-tested from fixtures and re-run over stored raw data."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from typing import Any, Literal, Protocol
 
 import httpx
 
+from pricepulse.config import Settings
 from pricepulse.domain.models import ProductSnapshot
 
 
@@ -23,7 +25,8 @@ class Source(Protocol):
     # windows; `history` when it only flags sales and our 90-day history is the baseline.
     layout: Literal["list_price", "history"]
 
-    def fetch(self, client: httpx.Client) -> dict[str, Any]: ...
+    # `settings` carries what a run may be configured with (IKEA: the stock places to ask about).
+    def fetch(self, client: httpx.Client, settings: Settings) -> dict[str, Any]: ...
 
     def parse(self, raw: dict[str, Any]) -> list[ProductSnapshot]: ...
 

@@ -16,6 +16,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 import pricepulse
 from pricepulse.api import queries
 from pricepulse.api.routes import dashboard, products, system
+from pricepulse.domain import places
+from pricepulse.domain.models import IN_STOCK
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -82,6 +84,10 @@ def create_app() -> FastAPI:
     templates.env.globals["qs"] = dashboard.qs
     templates.env.globals["thumb"] = dashboard.thumb
     templates.env.globals["tag_name"] = queries.tag_name
+    templates.env.globals["stock_names"] = queries.STOCK_NAMES
+    templates.env.globals["in_stock"] = IN_STOCK
+    templates.env.filters["by_state"] = places.by_state
+    templates.env.filters["city"] = places.city
     # Cache-busting query string for /static links; changes only when the assets change.
     templates.env.globals["asset_v"] = hashlib.sha256(
         b"".join((STATIC_DIR / name).read_bytes() for name in STATIC_FILES)

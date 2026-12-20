@@ -79,6 +79,8 @@ def settings(test_db_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 def conn(db_engine: Engine, settings: Settings) -> Iterator[Engine]:
     """Clean tables before each integration test; hands back the engine."""
     with db_engine.begin() as c:
-        c.execute(text("TRUNCATE product, ingestion_run, alert RESTART IDENTITY CASCADE"))
+        c.execute(
+            text("TRUNCATE product, ingestion_run, alert, stock_place RESTART IDENTITY CASCADE")
+        )
         c.execute(text("REFRESH MATERIALIZED VIEW product_price_summary"))
     yield db_engine

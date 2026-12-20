@@ -94,7 +94,7 @@ def run_scrape(source_code: str, settings: Settings | None = None) -> str:
     settings = settings or get_settings()
     source = get_source(source_code)
     with make_client(settings) as client:
-        raw = source.fetch(client)
+        raw = source.fetch(client, settings)
     key = make_key(source_code)
     make_raw_store(settings).put(key, raw)
     log.info("scraped %s: %d requests -> %s", source_code, len(raw["requests"]), key)
@@ -179,6 +179,7 @@ def run_process(
             rows = [(ids[s.external_id], s) for s in snapshots]
             prev = repo.latest_observations(conn, ids.values(), before=observed_at)
             inserted = repo.insert_observations(conn, run_id, observed_at, rows)
+            stock = repo.replace_stock(conn, source_id, observed_at, rows)
             alerts = classify_alerts(rows, prev, settings.alert_min_discount_pct)
             repo.insert_alerts(conn, run_id, [asdict(a) for a in alerts])
             repo.finish_run(conn, run_id, len(snapshots), inserted)
@@ -191,10 +192,11 @@ def run_process(
         raise
 
     log.info(
-        "processed %s: products=%d inserted=%d alerts=%d partitions_dropped=%d",
+        "processed %s: products=%d inserted=%d stock=%d alerts=%d partitions_dropped=%d",
         key,
         len(snapshots),
         inserted,
+        stock,
         len(alerts),
         dropped,
     )

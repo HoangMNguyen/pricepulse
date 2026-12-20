@@ -14,12 +14,15 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy import Connection, text
 
-from pricepulse.domain.models import LABELS
+from pricepulse.config import MAX_IKEA_STORES
+from pricepulse.domain.models import DELIVERY, IN_STOCK, LABELS
 from pricepulse.domain.pricing import discount_pct
 
 MAX_LIMIT = 200
 MAX_SIZES = 20  # size names per request
 MAX_SIZE_LEN = 20  # characters per size name
+MAX_PLACES = MAX_IKEA_STORES + 1  # stock places per request: every store fetched, and delivery
+MAX_PLACE_LEN = 12  # characters per place code
 
 # key -> (column, direction). Dict order is the UI order.
 SORTS: dict[str, tuple[str, str]] = {
@@ -50,10 +53,20 @@ SORT_LABELS = {
 LABEL_NAMES = {
     "last_chance": "last chance",
     "in_store_only": "in-store only",
+    "in_store_offer": "in-store offer",
     "xl_store_only": "XL stores only",
     "online_only": "online only",
     "select_variants": "select colours/sizes",
     "coming_soon": "coming soon",
+}
+# Display text per stock status, for either kind of place (delivery, a store).
+STOCK_NAMES = {
+    "in_stock": "available",
+    "low": "running low",
+    "limited": "with conditions",
+    "order": "order in store",
+    "out": "unavailable",
+    "not_sold": "not sold",
 }
 # Display text per retailer tag; anything else is shown as its sentence-cased code.
 TAG_NAMES = {"FAMILY_PRICE": "IKEA Family price", "discount": "Sale"}
@@ -66,18 +79,47 @@ def tag_name(tag: str | None) -> str | None:
     return TAG_NAMES.get(tag) or tag.replace("_", " ").capitalize()
 
 
-_SUMMARY_COLUMNS = """
-    s.product_id, s.source, s.name, s.category, s.url, s.image_url, s.currency,
-    s.first_seen_at, s.last_seen_at,
-    s.current_price, s.current_observed_at, s.retailer_sale_flag, s.retailer_tag, s.valid_to,
-    s.list_price, s.reference_price, s.mode_price_90d, s.min_price_90d, s.max_price_90d,
-    s.observations_90d, s.discount_pct, s.previous_price, s.previous_observed_at, s.savings,
-    s.is_current, p.variants, p.labels,
-    s.price_since, s.price_before, s.drop_kind, s.dropped_at, s.repeat_offer, p.subtitle
-"""
+# A stock row counts only for a current product and from its latest check: a row an earlier
+# payload left behind (its place went unanswered this time) is unknown, not stock.
+_STOCK_IS_CURRENT = "s.is_current AND k.checked_at >= s.current_observed_at"
+_IN_STOCK_AT = f"""EXISTS (
+    SELECT 1 FROM product_stock k
+    WHERE k.product_id = s.product_id AND k.place = ANY(:stock)
+      AND k.status = ANY(:in_stock) AND {_STOCK_IS_CURRENT})"""  # noqa: S608 - constant
 # PK join: variants/labels/subtitle are current-state columns kept out of the materialized view.
 _SUMMARY_FROM = "FROM product_price_summary s JOIN product p ON p.id = s.product_id"
-_SUMMARY_SELECT = f"SELECT {_SUMMARY_COLUMNS} {_SUMMARY_FROM}"  # noqa: S608 - constant
+
+
+def _summary_select(places: str) -> str:
+    """A product's summary row with its stock: the entries of the places `places` selects (a
+    condition over `k`), delivery first, and how many stores were checked and have it."""
+    return f"""
+    SELECT s.product_id, s.source, s.name, s.category, s.url, s.image_url, s.currency,
+           s.first_seen_at, s.last_seen_at, s.current_price, s.current_observed_at,
+           s.retailer_sale_flag, s.retailer_tag, s.valid_to, s.list_price, s.reference_price,
+           s.mode_price_90d, s.min_price_90d, s.max_price_90d, s.observations_90d,
+           s.discount_pct, s.previous_price, s.previous_observed_at, s.savings, s.is_current,
+           p.variants, p.labels, s.price_since, s.price_before, s.drop_kind, s.dropped_at,
+           s.repeat_offer, p.subtitle, st.stock, st.stores_checked, st.stores_in_stock
+    {_SUMMARY_FROM}
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(jsonb_agg(jsonb_build_object('place', k.place, 'name', k.place_name,
+                                                   'status', k.status, 'note', k.note)
+                                ORDER BY k.place <> '{DELIVERY}', k.place_name)
+                        FILTER (WHERE {places}),
+                      CAST('[]' AS jsonb)) AS stock,
+             count(*) FILTER (WHERE k.place <> '{DELIVERY}') AS stores_checked,
+             count(*) FILTER (WHERE k.place <> '{DELIVERY}' AND k.status = ANY(:in_stock))
+               AS stores_in_stock
+      FROM product_stock k
+      WHERE k.product_id = s.product_id AND {_STOCK_IS_CURRENT}
+    ) st
+    """  # noqa: S608 - constants
+
+
+# A list row carries delivery and the places asked for with `stock`; a product, every place.
+_LIST_SELECT = _summary_select(f"k.place = '{DELIVERY}' OR k.place = ANY(CAST(:stock AS text[]))")
+_PRODUCT_SELECT = _summary_select("true")
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,20 +135,29 @@ class DealFilters:
     q: str | None = None
     label: str | None = None
     sizes: tuple[str, ...] = ()  # size names; a product matches with any of them in stock
+    # Place codes; a product matches when in stock at any of them, and rows carry their stock.
+    stock: tuple[str, ...] = ()
     dropped_within: int | None = None  # days since `dropped_at`; None = no window
     sort: str = DEFAULT_SORT
     limit: int = 50
     cursor: str | None = None
 
 
+def _clean(values: Iterable[str], what: str, most: int, longest: int) -> tuple[str, ...]:
+    out = tuple(dict.fromkeys(v.strip() for v in values if v.strip()))
+    if len(out) > most or any(len(v) > longest for v in out):
+        raise HTTPException(422, f"{what}: at most {most} names of at most {longest} characters")
+    return out
+
+
 def clean_sizes(values: Iterable[str]) -> tuple[str, ...]:
     """Blank-free, de-duplicated size names in request order; 422 on abuse."""
-    out = tuple(dict.fromkeys(v.strip() for v in values if v.strip()))
-    if len(out) > MAX_SIZES or any(len(v) > MAX_SIZE_LEN for v in out):
-        raise HTTPException(
-            422, f"size: at most {MAX_SIZES} names of at most {MAX_SIZE_LEN} characters"
-        )
-    return out
+    return _clean(values, "size", MAX_SIZES, MAX_SIZE_LEN)
+
+
+def clean_places(values: Iterable[str]) -> tuple[str, ...]:
+    """The same for stock place codes (`delivery`, a store code)."""
+    return _clean(values, "stock", MAX_PLACES, MAX_PLACE_LEN)
 
 
 def encode_cursor(sort: str, value: Any, product_id: int) -> str:
@@ -149,8 +200,9 @@ def row_to_dict(row: Any, now: datetime | None = None) -> dict[str, Any]:
     return d
 
 
-def _jsonb_where(f: DealFilters, where: list[str], params: dict[str, Any]) -> None:
-    """Membership filters on the `product` JSONB columns (containment, GIN-friendly)."""
+def _membership_where(f: DealFilters, where: list[str], params: dict[str, Any]) -> None:
+    """Membership filters: labels and sizes on the `product` JSONB columns (containment,
+    GIN-friendly), stock places on `product_stock`."""
     if f.label:
         if f.label not in LABELS:
             raise HTTPException(422, f"unknown label; expected one of {', '.join(LABELS)}")
@@ -162,6 +214,9 @@ def _jsonb_where(f: DealFilters, where: list[str], params: dict[str, Any]) -> No
             clauses.append(f"p.variants @> CAST(:size{i} AS jsonb)")
             params[f"size{i}"] = json.dumps({"sizes": [{"name": name, "in_stock": True}]})
         where.append(f"({' OR '.join(clauses)})")
+    if f.stock:  # any of the places; a place nobody checked matches nothing
+        where.append(_IN_STOCK_AT)
+        params.update(stock=list(f.stock), in_stock=list(IN_STOCK))
 
 
 def _where(f: DealFilters, with_cursor: bool) -> tuple[list[str], dict[str, Any]]:
@@ -196,7 +251,7 @@ def _where(f: DealFilters, with_cursor: bool) -> tuple[list[str], dict[str, Any]
     if f.q:
         where.append("(s.name ILIKE '%' || :q || '%' OR p.subtitle ILIKE '%' || :q || '%')")
         params["q"] = f.q
-    _jsonb_where(f, where, params)
+    _membership_where(f, where, params)
     if f.dropped_within is not None:
         where.append("s.dropped_at >= now() - make_interval(days => :dropped_within)")
         params["dropped_within"] = f.dropped_within
@@ -229,10 +284,11 @@ def list_deals(
     col, direction = SORTS[f.sort]
     total = count_deals(conn, f) if with_total else None
     sql = (
-        f"{_SUMMARY_SELECT} WHERE {' AND '.join(where)} "  # noqa: S608 - fragments are constants
+        f"{_LIST_SELECT} WHERE {' AND '.join(where)} "  # noqa: S608 - fragments are constants
         f"ORDER BY {col} {direction}, s.product_id ASC LIMIT :limit"
     )
-    rows = conn.execute(text(sql), {**params, "limit": limit + 1}).all()
+    shown = {"stock": list(f.stock), "in_stock": list(IN_STOCK)}
+    rows = conn.execute(text(sql), {**params, **shown, "limit": limit + 1}).all()
     now = datetime.now(UTC)
     items = [row_to_dict(r, now) for r in rows[:limit]]
     next_cursor = None
@@ -244,7 +300,8 @@ def list_deals(
 
 def get_product(conn: Connection, product_id: int) -> dict[str, Any]:
     row = conn.execute(
-        text(f"{_SUMMARY_SELECT} WHERE s.product_id = :id"), {"id": product_id}
+        text(f"{_PRODUCT_SELECT} WHERE s.product_id = :id"),
+        {"id": product_id, "in_stock": list(IN_STOCK)},
     ).first()
     if row is None:
         raise HTTPException(404, "product not found")
@@ -299,6 +356,24 @@ def size_counts(conn: Connection, source: str, category: str | None) -> list[tup
         {"source": source, "category": category},
     ).all()
     return [(r.name, int(r.products)) for r in rows]
+
+
+def stock_places(conn: Connection, source: str) -> list[dict[str, Any]]:
+    """The places a retailer's stock was last checked at, delivery first, each with the number
+    of products in stock there, as ingestion counted them. Empty for a retailer without stock
+    data."""
+    rows = conn.execute(
+        text(
+            f"""
+            SELECT sp.place, sp.name, sp.in_stock AS products
+            FROM stock_place sp JOIN source src ON src.id = sp.source_id
+            WHERE src.code = :source
+            ORDER BY sp.place <> '{DELIVERY}', sp.name
+            """  # noqa: S608 - constant
+        ),
+        {"source": source},
+    ).all()
+    return [{"place": r.place, "name": r.name, "products": int(r.products)} for r in rows]
 
 
 def sitemap_entries(conn: Connection) -> list[tuple[int, datetime]]:

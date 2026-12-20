@@ -12,14 +12,38 @@ log = logging.getLogger(__name__)
 CENTS = Decimal("0.01")
 
 # Availability markers shared across retailers ("where / for how long can I buy it").
+# `in_store_only`: not sold online at all. `in_store_offer`: sold online, but the offer price
+# applies in stores only.
 LABELS: tuple[str, ...] = (
     "last_chance",
     "in_store_only",
+    "in_store_offer",
     "xl_store_only",
     "online_only",
     "select_variants",
     "coming_soon",
 )
+
+# A retailer's stock status at one place, most to least obtainable. `limited`: delivery with a
+# condition, which the note states. `order`: can be ordered at the store, not carried out of it.
+STOCK_STATUSES: tuple[str, ...] = ("in_stock", "low", "limited", "order", "out", "not_sold")
+IN_STOCK: tuple[str, ...] = ("in_stock", "low", "limited")  # what an "in stock at" filter accepts
+DELIVERY = "delivery"  # `Stock.place` for home delivery; any other place is a store code
+
+
+@dataclass(frozen=True, slots=True)
+class Stock:
+    """What a retailer reports for one product at one place: home delivery to a ZIP code, or a
+    store. A place that was not asked about has no record: unknown, not out of stock."""
+
+    place: str  # DELIVERY, or the retailer's store code
+    place_name: str  # the ZIP code, or the store as the retailer names it
+    status: str  # one of STOCK_STATUSES
+    note: str | None = None  # the retailer's own sentence, e.g. "Back in <store> in 1 week"
+
+    def __post_init__(self) -> None:
+        if self.status not in STOCK_STATUSES:
+            raise ValueError(f"unknown stock status {self.status!r} at {self.place}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +68,8 @@ class ProductSnapshot:
     labels: tuple[str, ...] = ()
     # What tells apart products that share a name (IKEA: design and measurements).
     subtitle: str | None = None
+    # One record per place the retailer was asked about; empty when it was not asked.
+    stock: tuple[Stock, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "price", self.price.quantize(CENTS))

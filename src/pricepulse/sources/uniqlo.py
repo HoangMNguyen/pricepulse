@@ -32,6 +32,7 @@ from typing import Any
 
 import httpx
 
+from pricepulse.config import Settings
 from pricepulse.domain.models import ProductSnapshot
 from pricepulse.sources.base import SourceError, new_raw_payload
 from pricepulse.sources.http import get_json
@@ -54,7 +55,7 @@ class UniqloSource:
     base_url = "https://www.uniqlo.com/us/en/"
     layout = "history"
 
-    def fetch(self, client: httpx.Client) -> dict[str, Any]:
+    def fetch(self, client: httpx.Client, settings: Settings) -> dict[str, Any]:
         raw = new_raw_payload(self.code)
         pairs: dict[Pair, None] = {}  # insertion-ordered set
         for path in GENDER_PATHS:

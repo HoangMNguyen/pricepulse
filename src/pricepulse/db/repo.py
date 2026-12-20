@@ -13,9 +13,10 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
-from pricepulse.domain.models import ProductSnapshot
+from pricepulse.domain.models import IN_STOCK, ProductSnapshot
 
 CHUNK = 500
+STOCK_CHUNK = 5000  # stock rows per statement: five short values each, ~170k rows a run
 # Window for the "peak" a drop is measured against; matches `max_price_90d` in the summary.
 PEAK_WINDOW_DAYS = 90
 
@@ -234,6 +235,90 @@ def insert_observations(
         ]
         inserted += conn.execute(stmt, params).rowcount
     return inserted
+
+
+def replace_stock(
+    conn: Connection,
+    source_id: int,
+    observed_at: datetime,
+    rows: Sequence[tuple[int, ProductSnapshot]],
+) -> int:
+    """Make `product_stock` hold this payload's stock for the source and nothing older: one row
+    per product and place the retailer answered for, and `stock_place` the places with their
+    in-stock counts. It only moves forward in payload time: a payload older than the source's
+    newest succeeded run writes nothing, and a row is never replaced by an older one. Rows are
+    updated in place before the unanswered ones are deleted, so a day's run rewrites the table
+    without emptying it first. Returns the rows written."""
+    params = {"source_id": source_id, "observed_at": observed_at}
+    late = conn.execute(
+        text(
+            """
+            SELECT EXISTS (
+              SELECT 1 FROM ingestion_run
+              WHERE source_id = :source_id AND status = 'succeeded'
+                AND observed_at > :observed_at)
+            """
+        ),
+        params,
+    ).scalar_one()
+    if late:
+        return 0
+    records = [(pid, k) for pid, s in rows for k in s.stock]
+    stmt = text(
+        """
+        INSERT INTO product_stock (product_id, place, place_name, status, note, checked_at)
+        SELECT u.product_id, u.place, u.place_name, u.status, u.note, :observed_at
+        FROM unnest(CAST(:product_ids AS bigint[]), CAST(:places AS text[]),
+                    CAST(:place_names AS text[]), CAST(:statuses AS text[]),
+                    CAST(:notes AS text[]))
+             AS u(product_id, place, place_name, status, note)
+        ON CONFLICT (product_id, place) DO UPDATE
+          SET place_name = EXCLUDED.place_name, status = EXCLUDED.status,
+              note = EXCLUDED.note, checked_at = EXCLUDED.checked_at
+          WHERE product_stock.checked_at <= EXCLUDED.checked_at
+        """
+    )
+    written = 0
+    for start in range(0, len(records), STOCK_CHUNK):
+        chunk = records[start : start + STOCK_CHUNK]
+        written += conn.execute(
+            stmt,
+            {
+                "observed_at": observed_at,
+                "product_ids": [pid for pid, _ in chunk],
+                "places": [k.place for _, k in chunk],
+                "place_names": [k.place_name for _, k in chunk],
+                "statuses": [k.status for _, k in chunk],
+                "notes": [k.note for _, k in chunk],
+            },
+        ).rowcount
+    conn.execute(
+        text(
+            """
+            DELETE FROM product_stock k USING product p
+            WHERE p.id = k.product_id AND p.source_id = :source_id
+              AND k.checked_at < :observed_at
+            """
+        ),
+        params,
+    )
+    conn.execute(
+        text("DELETE FROM stock_place WHERE source_id = :source_id"), {"source_id": source_id}
+    )
+    conn.execute(
+        text(
+            """
+            INSERT INTO stock_place (source_id, place, name, in_stock)
+            SELECT p.source_id, k.place, max(k.place_name),
+                   count(*) FILTER (WHERE k.status = ANY(:in_stock))
+            FROM product_stock k JOIN product p ON p.id = k.product_id
+            WHERE p.source_id = :source_id
+            GROUP BY p.source_id, k.place
+            """
+        ),
+        {"source_id": source_id, "in_stock": list(IN_STOCK)},
+    )
+    return written
 
 
 def insert_alerts(conn: Connection, run_id: int, alerts: Sequence[dict[str, Any]]) -> None:

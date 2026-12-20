@@ -6,8 +6,14 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, StringConstraints, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+# Every store is one more pass over IKEA's product pages (6 requests on 2026-12-20) and one
+# more row per product. 62 US stores answered that day; the stock stage's time budget
+# (sources/ikea.py) fits about this many.
+MAX_IKEA_STORES = 80
+StoreCode = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,5}$")]
 
 
 class Settings(BaseSettings):
@@ -34,6 +40,13 @@ class Settings(BaseSettings):
     run_lease_s: int = 600
     min_products: dict[str, int] = Field(default_factory=dict)
 
+    # IKEA stock (both unset: none is fetched). `ikea_zip`: the ZIP code whose home-delivery
+    # status is recorded. `ikea_stores`: the store codes whose stock is, comma-separated.
+    ikea_zip: str | None = Field(default=None, pattern=r"^[0-9]{5}$")
+    ikea_stores: Annotated[list[StoreCode], NoDecode] = Field(
+        default_factory=list, max_length=MAX_IKEA_STORES
+    )
+
     # Alerts.
     alert_recipients: Annotated[list[str], NoDecode] = Field(default_factory=list)
     alert_min_discount_pct: Decimal = Decimal("20")
@@ -45,9 +58,9 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:8000"  # canonical links, robots.txt, sitemap
     cloudfront_distribution_id: str | None = None  # set on AWS: notify invalidates after each run
 
-    @field_validator("alert_recipients", mode="before")
+    @field_validator("alert_recipients", "ikea_stores", mode="before")
     @classmethod
-    def _split_recipients(cls, value: object) -> object:
+    def _split_commas(cls, value: object) -> object:
         if isinstance(value, str):
             return [part.strip() for part in value.split(",") if part.strip()]
         return value

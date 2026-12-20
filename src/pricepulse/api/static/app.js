@@ -83,47 +83,64 @@ function syncToolbar(name) {
   }
 }
 
-// "My sizes" are remembered per retailer on this device (pp.sizes.<retailer>, a JSON array).
-const sizesKey = retailer => `pp.sizes.${retailer}`;
-function storedSizes(retailer) {
+// Two filters are a visitor's own and are remembered per retailer on this device: "My sizes"
+// and "In stock at" (pp.sizes.<retailer> and pp.stock.<retailer>, JSON arrays of the ticked
+// values). PICKS maps each one's form field to its storage name.
+const PICKS = { size: 'sizes', stock: 'stock' };
+const pickKey = (name, retailer) => `pp.${PICKS[name]}.${retailer}`;
+function storedPicks(name, retailer) {
   try {
-    const names = JSON.parse(storage.get(sizesKey(retailer)) ?? '[]');
-    return Array.isArray(names) ? names.filter(n => typeof n === 'string' && n) : [];
+    const values = JSON.parse(storage.get(pickKey(name, retailer)) ?? '[]');
+    return Array.isArray(values) ? values.filter(v => typeof v === 'string' && v) : [];
   } catch { return []; }
 }
-function storeSizes(retailer, names) {
-  if (names.length) storage.set(sizesKey(retailer), JSON.stringify(names));
-  else storage.remove(sizesKey(retailer));
+function storePicks(name, retailer, values) {
+  if (values.length) storage.set(pickKey(name, retailer), JSON.stringify(values));
+  else storage.remove(pickKey(name, retailer));
 }
-const sizeBoxes = form => [...form.querySelectorAll('input[name=size]')];
+const pickBoxes = (form, name) => [...form.querySelectorAll(`input[name=${name}]`)];
 
-// Links to a retailer (tabs, home cards) carry that retailer's remembered sizes, unless the
-// page already put sizes on them. `data-sizes` marks what an earlier pass added.
+// Links to a retailer (tabs, home cards) carry that retailer's remembered picks, unless the
+// page already put that filter on them. `data-picked` lists what an earlier pass added.
 function decorateRetailerLinks() {
   for (const a of document.querySelectorAll('a[data-retailer]')) {
     const url = new URL(a.href);
-    if ('sizes' in a.dataset) url.searchParams.delete('size');
-    else if (url.searchParams.has('size')) continue;
-    const names = storedSizes(a.dataset.retailer);
-    for (const name of names) url.searchParams.append('size', name);
-    if (names.length) a.dataset.sizes = ''; else delete a.dataset.sizes;
+    const added = new Set((a.dataset.picked ?? '').split(' ').filter(Boolean));
+    for (const name of Object.keys(PICKS)) {
+      if (added.has(name)) url.searchParams.delete(name);
+      else if (url.searchParams.has(name)) continue;
+      const values = storedPicks(name, a.dataset.retailer);
+      for (const value of values) url.searchParams.append(name, value);
+      if (values.length) added.add(name); else added.delete(name);
+    }
+    if (added.size) a.dataset.picked = [...added].join(' '); else delete a.dataset.picked;
     a.href = url.pathname + url.search;
   }
 }
 
-// Everything derived from the toolbar's state: the two counters and the "Use my sizes" offer
-// (shown when this retailer has remembered sizes and none is ticked).
+// Everything derived from the toolbar's state: the counters and, per remembered filter, the
+// offer to tick what is remembered (shown while none of its boxes is ticked).
 function refreshToolbar() {
   decorateRetailerLinks();
   const form = filtersForm();
   if (!form) return;
+  const retailer = form.elements.namedItem('source').value;
 
-  const boxes = sizeBoxes(form);
-  const ticked = boxes.filter(b => b.checked).length;
-  const sizeCount = document.getElementById('size-count');
-  if (sizeCount) sizeCount.textContent = ticked || '';
+  let active = 0;
+  for (const name of Object.keys(PICKS)) {
+    const boxes = pickBoxes(form, name);
+    const ticked = boxes.filter(b => b.checked).length;
+    active += ticked;
+    const count = document.getElementById(`${name}-count`);
+    if (count) count.textContent = ticked || '';
 
-  let active = ticked;
+    const offer = document.querySelector(`button[data-use=${name}]`);
+    if (!offer) continue;
+    const mine = storedPicks(name, retailer);
+    const labels = ticked ? [] : boxes.filter(b => mine.includes(b.value)).map(b => b.dataset.label ?? b.value);
+    offer.hidden = labels.length === 0;
+    offer.textContent = labels.length ? `${offer.dataset.text}: ${labels.join(', ')}` : '';
+  }
   for (const name of ['category', 'dropped_within', 'label', 'min_discount', 'min_price', 'max_price']) {
     const value = form.elements.namedItem(name)?.value ?? '';
     if (value !== '' && value !== TOOLBAR_DEFAULTS[name]) active++;
@@ -131,20 +148,14 @@ function refreshToolbar() {
   for (const name of ['flagged_only', 'on_sale_only', 'include_sold_out']) if (form.elements.namedItem(name)?.checked) active++;
   const filtersCount = document.getElementById('filters-count');
   if (filtersCount) filtersCount.textContent = active || '';
-
-  const offer = document.getElementById('use-my-sizes');
-  if (!offer) return;
-  const mine = storedSizes(form.elements.namedItem('source').value);
-  const names = ticked ? [] : boxes.filter(b => mine.includes(b.value)).map(b => b.value);
-  offer.hidden = names.length === 0;
-  offer.textContent = names.length ? `Use my sizes: ${names.join(', ')}` : '';
 }
 refreshToolbar();
 
 document.addEventListener('change', e => {
   const form = e.target.closest?.('#filters');
   if (!form) return;
-  if (e.target.name === 'size') storeSizes(form.elements.namedItem('source').value, sizeBoxes(form).filter(b => b.checked).map(b => b.value));
+  const name = e.target.name;
+  if (Object.hasOwn(PICKS, name)) storePicks(name, form.elements.namedItem('source').value, pickBoxes(form, name).filter(b => b.checked).map(b => b.value));
   refreshToolbar();
 });
 
@@ -158,23 +169,28 @@ document.addEventListener('click', e => {
   const toggle = e.target.closest('#filters-toggle, #more-toggle');
   if (toggle) toggle.setAttribute('aria-expanded', String(form.toggleAttribute(toggle.id === 'more-toggle' ? 'data-more' : 'data-open')));
 
-  if (e.target.closest('#use-my-sizes')) {
-    const mine = storedSizes(retailer);
-    for (const box of sizeBoxes(form)) if (mine.includes(box.value)) box.checked = true;
+  const use = e.target.closest('button[data-use]');
+  if (use) {
+    const mine = storedPicks(use.dataset.use, retailer);
+    for (const box of pickBoxes(form, use.dataset.use)) if (mine.includes(box.value)) box.checked = true;
     htmx.trigger(form, 'change');
   }
 
-  // Removing a size chip, or clearing all filters, is also a change to the remembered sizes.
-  const chip = e.target.closest('a[data-size-remove], a[data-clear-sizes]');
-  if (chip) storeSizes(retailer, 'clearSizes' in chip.dataset ? [] : new URL(chip.href).searchParams.getAll('size'));
+  // Removing a pick's chip, or clearing all filters, also changes what is remembered: what
+  // the chip's link still carries.
+  const chip = e.target.closest('a[data-pick-remove], a[data-clear-picks]');
+  if (chip) {
+    const left = new URL(chip.href).searchParams;
+    const names = 'clearPicks' in chip.dataset ? Object.keys(PICKS) : [chip.dataset.pickRemove];
+    for (const name of names) storePicks(name, retailer, left.getAll(name));
+  }
 
-  // The size panel closes on a click elsewhere, as a select would.
-  const picker = document.getElementById('size-picker');
-  if (picker?.open && !picker.contains(e.target)) picker.open = false;
+  // A picker's panel closes on a click elsewhere, as a select would.
+  for (const picker of form.querySelectorAll('details.picker[open]')) if (!picker.contains(e.target)) picker.open = false;
 });
 document.addEventListener('keydown', e => {
-  const picker = document.getElementById('size-picker');
-  if (e.key !== 'Escape' || !picker?.open) return;
+  const picker = e.key === 'Escape' && filtersForm()?.querySelector('details.picker[open]');
+  if (!picker) return;
   picker.open = false;
   picker.querySelector('summary').focus();
 });
@@ -214,6 +230,25 @@ const chartColours = () => ({ accent: cssVar('--accent'), muted: cssVar('--muted
 const page = document.getElementById('product');
 if (page) {
   const id = page.dataset.productId;
+
+  // The stores ticked under "In stock at" for this retailer lead the stock list, each behind
+  // its status mark. One the retailer gave no answer for has no entry and is left out.
+  const mine = document.getElementById('my-stores');
+  if (mine) {
+    for (const place of storedPicks('stock', page.dataset.source)) {
+      const entry = document.querySelector(`#stock li[data-place="${CSS.escape(place)}"]`);
+      if (!entry) continue;
+      const mark = document.createElement('span'), said = document.createElement('span');
+      mark.className = entry.className;
+      mark.title = entry.title || entry.textContent;
+      mark.textContent = entry.dataset.name;
+      said.className = 'sr-only';
+      said.textContent = `: ${mark.title}`;
+      mark.append(said);
+      mine.append(mark);
+    }
+    mine.hidden = mine.children.length < 2;  // only its heading: none of them was checked
+  }
   let chart = null;
   function renderChart(points) {
     const c = chartColours();
