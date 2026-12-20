@@ -18,7 +18,7 @@ resource "aws_apigatewayv2_route" "default" {
   api_id    = aws_apigatewayv2_api.main.id
   route_key = "$default"
   target    = "integrations/${aws_apigatewayv2_integration.api.id}"
-  # checkov:skip=CKV_AWS_309: auth is an application-level API key on write routes; reads are public
+  # checkov:skip=CKV_AWS_309: every route is a public read
 }
 
 resource "aws_cloudwatch_log_group" "api_access" {

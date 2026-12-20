@@ -42,6 +42,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "raw" {
       days_after_initiation = 7
     }
   }
+  # Nothing writes these prefixes since watches were removed; the rules stay so the last
+  # outbox messages and watch backups (subscriber emails) expire on their own.
   rule {
     id     = "expire-outbox"
     status = "Enabled"
@@ -68,6 +70,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "raw" {
       days_after_initiation = 7
     }
   }
+  # As expire-outbox: nothing writes backup/ any more; the last watch backups expire here.
   rule {
     id     = "expire-backup"
     status = "Enabled"
@@ -91,14 +94,6 @@ resource "aws_lambda_permission" "s3_invoke_process" {
   source_arn    = aws_s3_bucket.raw.arn
 }
 
-resource "aws_lambda_permission" "s3_invoke_mailer" {
-  statement_id  = "AllowS3Invoke"
-  action        = "lambda:InvokeFunction"
-  function_name = module.mailer.function_name
-  principal     = "s3.amazonaws.com"
-  source_arn    = aws_s3_bucket.raw.arn
-}
-
 resource "aws_s3_bucket_notification" "raw" {
   bucket = aws_s3_bucket.raw.id
   lambda_function {
@@ -107,11 +102,5 @@ resource "aws_s3_bucket_notification" "raw" {
     filter_prefix       = "raw/"
     filter_suffix       = ".json.gz"
   }
-  lambda_function {
-    lambda_function_arn = module.mailer.function_arn
-    events              = ["s3:ObjectCreated:*"]
-    filter_prefix       = "outbox/"
-    filter_suffix       = ".json"
-  }
-  depends_on = [aws_lambda_permission.s3_invoke_process, aws_lambda_permission.s3_invoke_mailer]
+  depends_on = [aws_lambda_permission.s3_invoke_process]
 }

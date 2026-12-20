@@ -25,11 +25,6 @@ output "github_role_arn" {
   value = aws_iam_role.github_deploy.arn
 }
 
-output "api_key" {
-  value     = random_password.api_key.result
-  sensitive = true
-}
-
 output "function_names" {
   value = {
     scrape  = module.scrape.function_name
@@ -37,7 +32,6 @@ output "function_names" {
     notify  = module.notify.function_name
     api     = module.api.function_name
     migrate = module.migrate.function_name
-    mailer  = module.mailer.function_name
   }
 }
 

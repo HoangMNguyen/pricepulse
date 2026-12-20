@@ -1,4 +1,4 @@
-# Six functions, none in a VPC: the database is Neon (public TLS endpoint, ADR-0009).
+# Five functions, none in a VPC: the database is Neon (public TLS endpoint, ADR-0009).
 # Destinations carry the processor's result to the notifier.
 
 resource "aws_lambda_layer_version" "deps" {
@@ -7,11 +7,6 @@ resource "aws_lambda_layer_version" "deps" {
   source_code_hash         = filebase64sha256(var.layer_package)
   compatible_runtimes      = ["python3.14"]
   compatible_architectures = ["arm64"]
-}
-
-resource "random_password" "api_key" {
-  length  = 32
-  special = false
 }
 
 locals {
@@ -151,44 +146,9 @@ module "notify" {
   environment = merge(local.common_env, {
     SES_SENDER                 = var.ses_sender
     ALERT_RECIPIENTS           = join(",", var.alert_recipients)
-    PUBLIC_BASE_URL            = local.site_url
     CLOUDFRONT_DISTRIBUTION_ID = aws_cloudfront_distribution.main.id
     ALARMS_TOPIC_ARN           = aws_sns_topic.alarms.arn # undelivered digests, never retried
     RAW_BUCKET                 = aws_s3_bucket.raw.bucket # sent/ delivery markers
-  })
-}
-
-# --- mailer: transactional mail (watch confirmations) from outbox/ objects -----------------------
-
-data "aws_iam_policy_document" "mailer" {
-  statement {
-    actions   = ["ses:SendEmail"]
-    resources = [aws_sesv2_email_identity.sender.arn]
-  }
-  statement {
-    actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.raw.arn}/outbox/*"]
-  }
-  statement {
-    actions   = ["sns:Publish"]
-    resources = [aws_sns_topic.alarms.arn]
-  }
-}
-
-module "mailer" {
-  source               = "../../modules/lambda_function"
-  name                 = "${local.name}-mailer"
-  handler              = "pricepulse.lambda_handlers.mailer.handler"
-  package_path         = var.app_package
-  layer_arns           = [aws_lambda_layer_version.deps.arn]
-  memory_mb            = 256
-  timeout_s            = 60
-  role_policy_json     = data.aws_iam_policy_document.mailer.json
-  permissions_boundary = data.aws_iam_policy.boundary.arn
-  environment = merge(local.common_env, {
-    SES_SENDER      = var.ses_sender
-    RAW_BUCKET      = aws_s3_bucket.raw.bucket
-    PUBLIC_BASE_URL = local.site_url
   })
 }
 
@@ -198,8 +158,6 @@ resource "aws_lambda_function_event_invoke_config" "async" {
   for_each = {
     scrape = module.scrape.function_name
     notify = module.notify.function_name
-    mailer = module.mailer.function_name
-    backup = module.backup.function_name
   }
   function_name          = each.value
   maximum_retry_attempts = 1
@@ -215,15 +173,11 @@ resource "aws_lambda_function_event_invoke_config" "async" {
 data "aws_iam_policy_document" "api" {
   statement {
     actions   = ["ssm:GetParameter"]
-    resources = [aws_ssm_parameter.database_url["app_rw"].arn]
+    resources = [aws_ssm_parameter.database_url["app_ro"].arn]
   }
   statement {
     actions   = ["kms:Decrypt"]
     resources = [data.aws_kms_alias.ssm.target_key_arn]
-  }
-  statement {
-    actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.raw.arn}/outbox/*"]
   }
 }
 
@@ -238,10 +192,9 @@ module "api" {
   role_policy_json     = data.aws_iam_policy_document.api.json
   permissions_boundary = data.aws_iam_policy.boundary.arn
   environment = merge(local.common_env, {
-    DATABASE_URL_SSM  = aws_ssm_parameter.database_url["app_rw"].name
+    DATABASE_URL_SSM  = aws_ssm_parameter.database_url["app_ro"].name
     DB_CONNECT_WAIT_S = "20"
-    API_KEY           = random_password.api_key.result
-    RAW_BUCKET        = aws_s3_bucket.raw.bucket
+    PUBLIC_BASE_URL   = local.site_url
   })
 }
 
@@ -270,42 +223,5 @@ module "migrate" {
   permissions_boundary = data.aws_iam_policy.boundary.arn
   environment = merge(local.common_env, {
     DATABASE_URL_SSM = aws_ssm_parameter.database_url["app_migrator"].name
-  })
-}
-
-# --- backup: daily watch dump to backup/ (the one table raw payloads cannot rebuild) ----------
-
-data "aws_iam_policy_document" "backup" {
-  statement {
-    actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.raw.arn}/backup/*"]
-  }
-  statement {
-    actions   = ["ssm:GetParameter"]
-    resources = [aws_ssm_parameter.database_url["app_rw"].arn]
-  }
-  statement {
-    actions   = ["kms:Decrypt"]
-    resources = [data.aws_kms_alias.ssm.target_key_arn]
-  }
-  statement {
-    actions   = ["sns:Publish"] # on_failure destination
-    resources = [aws_sns_topic.alarms.arn]
-  }
-}
-
-module "backup" {
-  source               = "../../modules/lambda_function"
-  name                 = "${local.name}-backup"
-  handler              = "pricepulse.lambda_handlers.backup.handler"
-  package_path         = var.app_package
-  layer_arns           = [aws_lambda_layer_version.deps.arn]
-  memory_mb            = 256
-  timeout_s            = 60
-  role_policy_json     = data.aws_iam_policy_document.backup.json
-  permissions_boundary = data.aws_iam_policy.boundary.arn
-  environment = merge(local.common_env, {
-    RAW_BUCKET       = aws_s3_bucket.raw.bucket
-    DATABASE_URL_SSM = aws_ssm_parameter.database_url["app_rw"].name
   })
 }

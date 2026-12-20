@@ -7,9 +7,9 @@
 # Roles:
 #   app_migrator  the Neon project's default role (neon_superuser); owns every object; used by the
 #                 migrate Lambda (alembic upgrade head)
-#   app_rw        DML only; used by process + api Lambdas. DDL-ish needs (partitions, matview
+#   app_rw        DML only; used by the process Lambda. DDL-ish needs (partitions, matview
 #                 refresh, pruning) go through SECURITY DEFINER helpers created by the migrations.
-#   app_ro        SELECT only; for humans / BI.
+#   app_ro        SELECT only; used by the api Lambda.
 #
 # app_rw/app_ro are created with SQL on purpose: roles created through Neon's console/API/Terraform
 # become members of neon_superuser, which would defeat least privilege.
