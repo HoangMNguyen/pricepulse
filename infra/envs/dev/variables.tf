@@ -45,6 +45,29 @@ variable "sources" {
   }
 }
 
+variable "ikea_zip" {
+  type        = string
+  description = "ZIP code whose IKEA home-delivery status the scraper records. Shown on the public site. null = none."
+  default     = null
+  validation {
+    condition     = var.ikea_zip == null || can(regex("^[0-9]{5}$", var.ikea_zip))
+    error_message = "ikea_zip must be a 5-digit ZIP code."
+  }
+}
+
+variable "ikea_stores" {
+  type        = list(string)
+  description = "IKEA store codes whose stock the scraper records, e.g. [\"211\"]. Each store adds one request per product page to the daily run (6 on 2026-12-20)."
+  default     = []
+  validation {
+    condition = (
+      length(var.ikea_stores) <= 80 &&
+      alltrue([for s in var.ikea_stores : can(regex("^[0-9]{1,5}$", s))])
+    )
+    error_message = "ikea_stores takes at most 80 numeric store codes."
+  }
+}
+
 variable "app_package" {
   type    = string
   default = "../../../build/app.zip"
