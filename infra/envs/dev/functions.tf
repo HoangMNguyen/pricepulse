@@ -44,11 +44,10 @@ module "scrape" {
   timeout_s            = 900  # UNIQLO ≈ 6 min of per-SKU stock calls; IKEA's stock stage stops itself after 600 s
   role_policy_json     = data.aws_iam_policy_document.scrape.json
   permissions_boundary = data.aws_iam_policy.boundary.arn
-  # The IKEA stock places are left out when unset: no stock is fetched then.
+  # The IKEA stores are left out when there are none: no stock is fetched then.
   environment = merge(
     local.common_env,
     { RAW_BUCKET = aws_s3_bucket.raw.bucket },
-    var.ikea_zip == null ? {} : { IKEA_ZIP = var.ikea_zip },
     length(var.ikea_stores) == 0 ? {} : { IKEA_STORES = join(",", var.ikea_stores) },
   )
 }

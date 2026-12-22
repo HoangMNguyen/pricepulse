@@ -4,9 +4,8 @@ ses_sender             = "hoangmnguyen.work@gmail.com"
 github_repo            = "HoangMNguyen/pricepulse"
 alert_min_discount_pct = 20
 
-# IKEA stock: delivery status for this ZIP code, and stock at every US store that answered on
-# 2026-12-20 (62 of the 63 known codes; Gaithersburg MD, 716, returned none). By state.
-ikea_zip = "19145"
+# IKEA stock at every US store that answered on 2026-12-20 (62 of the 63 known codes;
+# Gaithersburg MD, 716, returned none). By state.
 ikea_stores = [
   # AL: Huntsville
   "1232",
