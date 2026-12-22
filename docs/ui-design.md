@@ -65,9 +65,11 @@ page is `noindex`.
    "in stock at N of M stores" counts every store checked and links to the product's stock
    list. A row never lists every store: with all of IKEA's that would be 62 marks.
    "Dropped" says what happened to the price and when:
-   "↓ from $X", "newly discounted", "back on offer", "↑ from $X", "same price since …" or
-   "same price for 90+ days", plus a "repeat offer" badge when the same price was seen in the
-   45 days before the drop. Sortable headers are plain links to `/?…&sort=<key>` with htmx
+   "↓ from $X", "↑ from $X", "same price since …" or "same price for 90+ days", plus a
+   "repeat offer" badge when the same price was seen in the 45 days before the drop. A product
+   first seen below the retailer's list price, or back below it after a week or more away, has
+   no higher price of ours to name: its row says "↓ from" that list price, then "new offer" or
+   "back on offer". Sortable headers are plain links to `/?…&sort=<key>` with htmx
    attributes, so they work with or without JS and after any swap; "Now" toggles
    `price_asc`/`price_desc`, "Dropped" sorts by most recent drop, the active column shows ▲/▼ and
    `aria-sort`. The toolbar is re-synced from the URL after each swap. "Load more" appends the

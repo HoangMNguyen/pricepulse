@@ -1,13 +1,13 @@
 {# Shared by the result rows, the home cards and the product page. #}
 
-{# What the price did last and when: the kind of drop, else a rise, else how long it has held. #}
+{# What the price did last and when: the kind of drop, else a rise, else how long it has held.
+   A product first seen below the retailer's list price, or back below it after an absence, has
+   no higher price of ours to name, so its drop is from that list price. #}
 {% macro drop(d) -%}
 {%- if d.drop_kind == 'fell' -%}
 <span class="drop">↓ from ${{ '%.2f' % d.price_before }}</span>
-{%- elif d.drop_kind == 'new' -%}
-<span class="drop">newly discounted</span>
-{%- elif d.drop_kind == 'back' -%}
-<span class="drop">back on offer</span>
+{%- elif d.drop_kind in ('new', 'back') -%}
+<span class="drop" title="The retailer's list price">↓ from ${{ '%.2f' % d.list_price }}</span> <span class="drop-why">{{ 'new offer' if d.drop_kind == 'new' else 'back on offer' }}</span>
 {%- elif d.price_before is not none and d.price_before < d.current_price -%}
 <span class="rise">↑ from ${{ '%.2f' % d.price_before }}</span>
 {%- elif d.price_since -%}

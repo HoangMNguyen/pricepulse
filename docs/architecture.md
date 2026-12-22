@@ -92,7 +92,7 @@ The displayed discount and an alert's drop percentage answer different questions
 | Retailer discount | Retailer list price, when supplied | Compares the current price with the retailer's reference. |
 | Displayed discount | List price, otherwise the mode of prior observations in the 90-day window | Zero when there is no usable reference; the current observation is excluded from the baseline. |
 | Price-drop alert | Peak price in the 90 days before the payload timestamp | Requires a fall since the previous observation; compares the new price with the peak and `ALERT_MIN_DISCOUNT_PCT`. |
-| Recent drop (`drop_kind`) | The price just before the current price run, or the retailer list price | `fell`: lower than the price before. `new`: no earlier observation and below list price. `back`: returned after 7 or more days away, not lower than before, below list price. Drives "Dropped within" and the "Recently dropped" sort. |
+| Recent drop (`drop_kind`) | The price just before the current price run, or the retailer list price | `fell`: lower than the price before. `new`: no earlier observation and below list price. `back`: returned after 7 or more days away, not lower than before, below list price. A last-chance product is never `back`, and an absence does not start a price run for it: its price holds while it is missing from a payload. Drives "Dropped within" and the "Recently dropped" sort. |
 
 For a history of $100 → $80 → $79 within that window, the last observation is a new drop
 because $79 is below $80. Its alert percentage is **21% from the $100 peak**, not the 1.25%
@@ -107,7 +107,7 @@ with a drop, and `repeat_offer` marks a `fell` whose new price was already seen 
 before it. A product whose price has not changed for 90 days has no `price_since`.
 
 The summary's history window is relative to refresh time (`now()`); alert history is relative
-to the payload timestamp. Inspect [summary SQL](../alembic/versions/0010_summary_v5.py),
+to the payload timestamp. Inspect [summary SQL](../alembic/versions/0012_summary_v6.py),
 [alert classification](../src/pricepulse/services/ingest.py) and
 [classification tests](../tests/unit/test_classify.py) before changing these semantics.
 Money uses `Decimal`/`NUMERIC`, with percentages rounded to one decimal place.

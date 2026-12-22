@@ -366,6 +366,7 @@ td[data-col=until] { white-space: nowrap; color: var(--muted); }
 .drop { font-weight: 600; color: var(--good); }
 .rise { color: var(--amber); }
 .steady { color: var(--muted); }
+.drop, .rise, .drop-why { white-space: nowrap; }
 .thumb { display: block; width: var(--thumb); min-width: var(--thumb); max-width: none; height: var(--thumb); object-fit: contain; border-radius: .5rem; background: var(--img-bg); padding: 2px; transition: width .15s, height .15s; }
 .center { text-align: center; }
 button.more { margin: .25rem 0; padding: .35rem 1.25rem; font-size: .85rem; }

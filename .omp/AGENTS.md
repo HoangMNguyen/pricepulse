@@ -59,11 +59,12 @@ for packaging changes, read `scripts/build_lambda.sh`.
 
 - Money: `Decimal` / `NUMERIC(10,2)`; time: UTC / `TIMESTAMPTZ`.
   For pricing changes: `src/pricepulse/services/ingest.py`, `src/pricepulse/db/repo.py`,
-  `alembic/versions/0010_summary_v5.py`, `tests/unit/test_classify.py`,
+  `alembic/versions/0012_summary_v6.py`, `tests/unit/test_classify.py`,
   `tests/integration/test_recent_drops.py`.
   Display discounts use list price or prior 90-day mode; drop alerts require a price
   fall since the previous observation, measured against the prior 90-day peak; recent drops
-  (`drop_kind`, `dropped_at`) come from the price run in the summary view.
+  (`drop_kind`, `dropped_at`) come from the price run in the summary view; an absence starts
+  no run for a last-chance product.
 - For ingestion changes, read `docs/architecture.md` and `tests/integration/test_ingest.py`.
   Raw-key claims make retries idempotent; chronology follows payload `fetched_at`, not run ID.
   Keep `RUN_LEASE_S` equal to the process Lambda timeout in `infra/envs/dev/functions.tf`.
