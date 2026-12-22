@@ -10,11 +10,14 @@ OFFERS filter. The endpoint has no offset parameter and its `max` under-reports 
 four sort orders together return ~1,900 distinct items), so that set is fetched as the union of
 a few sort orders at the maximum page size — bounded, and complete as far as measurable.
 
-Stock is a second stage, off unless `IKEA_ZIP` or `IKEA_STORES` is set. The same pages, asked
-again with `zip` and one `store`, carry per product IKEA's home-delivery status for that ZIP
-code and its stock at that store: one pass per store, STOCK_WORKERS stores at a time. Those
-responses are not stored (a page is ~5 MB, and every US store is ~370 of them);
-`raw["stock"]` keeps per product the delivery status once and one status per store.
+Stock is a second stage, off unless `IKEA_STORES` is set. The same pages, asked again with one
+`store`, carry per product IKEA's stock at that store: one pass per store, STOCK_WORKERS stores
+at a time. Those responses are not stored (a page is ~5 MB, and every US store is ~370 of
+them); `raw["stock"]` keeps one status per product and store.
+
+No ZIP code is sent, and without one IKEA says nothing about delivery. What a price page does
+say is `onlineSellable`: whether IKEA sells the product online at all (`in_store_only` when
+not). Whether a product sold online can be delivered to an address is IKEA's to answer.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ from typing import Any
 import httpx
 
 from pricepulse.config import Settings
-from pricepulse.domain.models import DELIVERY, ProductSnapshot, Stock
+from pricepulse.domain.models import ProductSnapshot, Stock
 from pricepulse.sources.base import SourceError, new_raw_payload
 from pricepulse.sources.http import get_json
 
@@ -44,12 +47,10 @@ PAGE_SIZE = 1000  # server maximum
 LAST_CHANCE_SORTS = ("PRICE_LOW_TO_HIGH", "PRICE_HIGH_TO_LOW", "NEWEST", "RELEVANCE")
 # The image CDN's `?f=` codes and the width in pixels each one serves, smallest first.
 IMAGE_SIZES = (("xxxs", 300), ("xxs", 400), ("xs", 500), ("s", 600), ("m", 700), ("l", 750))
-# `availability[].status` -> our stock status. LIMITED_DELIVERY is home delivery with a
-# condition ("Delivery available for orders over 50 lbs").
+# The `status` of a store's `availability` entry -> our stock status.
 STOCK_STATUS = {
     "HIGH_IN_STOCK": "in_stock",
     "LOW_IN_STOCK": "low",
-    "LIMITED_DELIVERY": "limited",
     "PLACE_ORDER_IN_STORE": "order",
     "OUT_OF_STOCK": "out",
     "NOT_SOLD": "not_sold",
@@ -96,15 +97,12 @@ def _text(value: Any) -> str | None:
 Answers = dict[str, list[str | None]]  # itemNo -> the kept fields of one `availability` entry
 
 
-def _answers(
-    body: dict[str, Any], delivery: Answers | None, at_store: Answers
-) -> tuple[set[str], str | None]:
+def _answers(body: dict[str, Any], at_store: Answers) -> tuple[set[str], str | None]:
     """Keep what a stock response says and return the item numbers it listed and the store's
-    name. An item's store entry goes into `at_store` as [status, prefix, suffix] and its
-    delivery entry into `delivery` as [status, text] (None: no ZIP code was sent, so none is
-    kept), unless an earlier response already answered for the item. Only text is kept, so
-    what the payload holds can always be parsed and written. A response that is not shaped
-    like a product page raises SourceError."""
+    name. An item's store entry goes into `at_store` as [status, prefix, suffix], unless an
+    earlier response already answered for the item. Only text is kept, so what the payload
+    holds can always be parsed and written. A response that is not shaped like a product page
+    raises SourceError."""
     listed: set[str] = set()
     name: str | None = None
     try:
@@ -115,17 +113,12 @@ def _answers(
             listed.add(item_no)
             for entry in p.get("availability") or []:
                 status = _text(entry.get("status")) if isinstance(entry, dict) else None
-                if status is None:
+                if status is None or entry.get("type2") != "CASH_AND_CARRY":
                     continue
-                kind = entry.get("type2")
-                if kind == "HOME_DELIVERY":
-                    if delivery is not None and item_no not in delivery:
-                        delivery[item_no] = [status, _text(entry.get("text"))]
-                elif kind == "CASH_AND_CARRY" and item_no not in at_store:
-                    if _text(entry.get("store")):
-                        name = name or entry["store"]
-                        words = (entry.get("prefix"), entry.get("suffix"))
-                        at_store[item_no] = [status, *map(_text, words)]
+                if item_no not in at_store and _text(entry.get("store")):
+                    name = name or entry["store"]
+                    words = (entry.get("prefix"), entry.get("suffix"))
+                    at_store[item_no] = [status, *map(_text, words)]
     except (KeyError, TypeError, AttributeError) as exc:
         raise SourceError("ikea: stock response is not a product page") from exc
     return listed, name
@@ -136,6 +129,7 @@ class IkeaSource:
     name = "IKEA US"
     base_url = "https://www.ikea.com/us/en/"
     layout = "list_price"
+    online_sale_known = True  # `onlineSellable`, on every product of a price page
 
     def fetch(self, client: httpx.Client, settings: Settings) -> dict[str, Any]:
         raw = new_raw_payload(self.code)
@@ -171,8 +165,7 @@ class IkeaSource:
             pages.append((params, _item_nos(main)))
             if main.get("end", 0) >= main.get("max", 0):
                 break
-        stores = tuple(dict.fromkeys(settings.ikea_stores))
-        stock = _fetch_stock(client, pages, stores, settings.ikea_zip)
+        stock = _fetch_stock(client, pages, tuple(dict.fromkeys(settings.ikea_stores)))
         if stock is not None:
             raw["stock"] = stock
         return raw
@@ -181,7 +174,7 @@ class IkeaSource:
         """One snapshot per itemNo. An item listed both as an offer and as last chance keeps
         its first record and the union of the labels. A page without its `items` array is a
         broken response (raises), not an empty catalog: only `max == 0` means empty. The
-        payload's `stock`, when it has one, adds each product's stock per place."""
+        payload's `stock`, when it has one, adds each product's stock per store."""
         seen: dict[str, ProductSnapshot] = {}
         for request in raw["requests"]:
             if request.get("role") == "index":
@@ -238,17 +231,12 @@ class _Stage:
 
 
 def _ask(
-    client: httpx.Client,
-    pages: list[Page],
-    wanted: set[str],
-    place: dict[str, str],
-    delivery: Answers | None,
-    stage: _Stage,
+    client: httpx.Client, pages: list[Page], wanted: set[str], store: str, stage: _Stage
 ) -> tuple[Answers, str | None] | None:
-    """One pass: the price pages again with `place` (`zip`, `store`), skipping a page whose
-    products earlier pages of the pass already covered. Returns the store's answers and name;
-    None when the stage was over before the pass was complete, or when a request failed after
-    its retries or was answered in another shape."""
+    """One pass: the price pages again with `store`, skipping a page whose products earlier
+    pages of the pass already covered. Returns the store's answers and name; None when the
+    stage was over before the pass was complete, or when a request failed after its retries or
+    was answered in another shape."""
     missing = set(wanted)
     at_store: Answers = {}
     name: str | None = None
@@ -260,50 +248,45 @@ def _ask(
                 with stage.lock:
                     stage.given_up += 1
                 return None
-            _, _, body = get_json(client, BASE, {**params, **place})
+            _, _, body = get_json(client, BASE, {**params, "store": store})
             with stage.lock:
                 stage.requests += 1
-            listed, page_name = _answers(body, delivery, at_store)
+            listed, page_name = _answers(body, at_store)
             missing -= listed
             name = name or page_name
     except (httpx.HTTPError, ValueError, SourceError) as exc:
         with stage.lock:
             stage.failed += 1
-        log.warning("ikea: stock pass for %s failed: %s", place.get("store", "delivery"), exc)
+        log.warning("ikea: stock pass for %s failed: %s", store, exc)
         return None
     return at_store, name
 
 
 def _fetch_stock(
-    client: httpx.Client, pages: list[Page], stores: Sequence[str], zip_code: str | None
+    client: httpx.Client, pages: list[Page], stores: Sequence[str]
 ) -> dict[str, Any] | None:
-    """IKEA's home-delivery status for `zip_code` and its stock at each of `stores`, for the
-    products the price pages listed; None when neither is configured. What it returns is the
-    payload's `stock`:
+    """IKEA's stock at each of `stores` for the products the price pages listed; None when no
+    store is configured. What it returns is the payload's `stock`:
 
-        {"zip": ..., "delivery": {itemNo: [status, text]}, "requests": n,
-         "stores": [{"store": code, "name": ..., "items": {itemNo: [status, prefix, suffix]}}]}
+        {"stores": [{"store": code, "name": ..., "items": {itemNo: [status, prefix, suffix]}}],
+         "requests": n}
 
     `requests` counts the requests that were answered, not the attempts a retry or a failed
-    pass spent. Every pass carries the ZIP code, so the delivery status comes from whichever
-    pass lists a product first. Stock is an extra and does not cost the run its prices: a
-    store whose pass fails is left out, and after STOCK_MAX_FAILED of them, or STOCK_BUDGET_S,
-    the stage stops asking and keeps what it has."""
-    if not stores and not zip_code:
+    pass spent. Stock is an extra and does not cost the run its prices: a store whose pass
+    fails is left out, and after STOCK_MAX_FAILED of them, or STOCK_BUDGET_S, the stage stops
+    asking and keeps what it has."""
+    if not stores:
         return None
     wanted = set().union(*(nos for _, nos in pages))
-    delivery: Answers | None = {} if zip_code else None
     stage = _Stage()
 
-    def ask(store: str | None) -> tuple[Answers, str | None] | None:
-        place = {k: v for k, v in (("zip", zip_code), ("store", store)) if v}
-        return _ask(client, pages, wanted, place, delivery, stage)
+    def ask(store: str) -> tuple[Answers, str | None] | None:
+        return _ask(client, pages, wanted, store, stage)
 
-    places = stores or (None,)
     answered = []
     with ThreadPoolExecutor(max_workers=STOCK_WORKERS) as pool:
-        for store, answer in zip(places, pool.map(ask, places), strict=True):
-            if store is None or answer is None:
+        for store, answer in zip(stores, pool.map(ask, stores), strict=True):
+            if answer is None:
                 continue
             at_store, name = answer
             if name:
@@ -322,43 +305,32 @@ def _fetch_stock(
             stage.over(),
             stage.given_up,
         )
-    return {
-        "zip": zip_code,
-        "delivery": delivery or {},
-        "stores": answered,
-        "requests": stage.requests,
-    }
+    return {"stores": answered, "requests": stage.requests}
 
 
 def _stock(stock: dict[str, Any] | None) -> dict[str, tuple[Stock, ...]]:
-    """itemNo -> its stock per place from a payload's `stock`: delivery first, then the stores
-    in the order they were asked. Products with the same answer share one `Stock`."""
+    """itemNo -> its stock per store from a payload's `stock`, the stores in the order they
+    were asked. Products with the same answer share one `Stock`. A payload stored before
+    2026-12-22 also holds a delivery status per item, which is not read."""
     if not stock:
         return {}
     found: dict[str, list[Stock]] = {}
     unknown: set[str] = set()
-
-    def add(place: str, name: str, items: Answers) -> None:
+    for answered in stock["stores"]:
+        store, name = answered["store"], answered["name"]
         made: dict[tuple[str | None, ...], Stock | None] = {}
-        for item_no, answer in items.items():
+        for item_no, answer in answered["items"].items():
             key = tuple(answer)
             if key not in made:
-                status, *words = answer
-                if status not in STOCK_STATUS:
+                status, prefix, suffix = answer
+                if status in STOCK_STATUS:
+                    note = f"{prefix or ''}{name}{suffix or ''}"
+                    made[key] = Stock(store, name, STOCK_STATUS[status], note)
+                else:
                     unknown.add(str(status))
                     made[key] = None
-                elif place == DELIVERY:
-                    made[key] = Stock(place, name, STOCK_STATUS[status], words[0])
-                else:
-                    note = f"{words[0] or ''}{name}{words[1] or ''}"
-                    made[key] = Stock(place, name, STOCK_STATUS[status], note)
             if made[key] is not None:
                 found.setdefault(item_no, []).append(made[key])
-
-    if stock["delivery"]:
-        add(DELIVERY, stock["zip"], stock["delivery"])
-    for answered in stock["stores"]:
-        add(answered["store"], answered["name"], answered["items"])
     if unknown:
         log.warning("ikea: stock statuses not mapped, skipped: %s", ", ".join(sorted(unknown)))
     return {item_no: tuple(places) for item_no, places in found.items()}

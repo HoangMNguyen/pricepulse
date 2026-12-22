@@ -54,6 +54,7 @@ class UniqloSource:
     name = "UNIQLO US"
     base_url = "https://www.uniqlo.com/us/en/"
     layout = "history"
+    online_sale_known = False
 
     def fetch(self, client: httpx.Client, settings: Settings) -> dict[str, Any]:
         raw = new_raw_payload(self.code)

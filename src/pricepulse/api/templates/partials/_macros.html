@@ -19,15 +19,18 @@
 {%- if d.repeat_offer %} <span class="badge repeat" title="This price was also seen in the 45 days before the drop">repeat offer</span>{% endif -%}
 {%- endmacro %}
 
-{# Where the retailer says a product can be had: delivery and the stores ticked under "In stock
-   at", each its short name behind a status mark with the retailer's own sentence as the
-   tooltip, then how many of all the stores checked have it. A place that is not listed was
-   not checked. #}
+{# Where the retailer says a product can be had: "Delivery" when it sells the product online,
+   then the stores ticked under "In stock at", each its short name behind a status mark with
+   the retailer's own sentence as the tooltip, then how many of all the stores checked have
+   it. A store that is not listed was not checked. #}
 {% macro stock_chips(d) -%}
-{%- if d.stock or d.stores_checked -%}
+{%- if d.sold_online or d.stock or d.stores_checked -%}
 <span class="stock">
+{%- if d.sold_online -%}
+<span class="at in_stock" title="Sold online. Delivery depends on your address.">Delivery<span class="sr-only">: sold online</span></span>
+{%- endif -%}
 {%- for k in d.stock -%}
-<span class="at {{ k.status }}" title="{{ k.note or stock_names[k.status] }}{% if k.place == 'delivery' %} · ZIP {{ k.name }}{% endif %}">{{ 'Delivery' if k.place == 'delivery' else k.name|city }}<span class="sr-only">: {{ stock_names[k.status] }}</span></span>
+<span class="at {{ k.status }}" title="{{ k.note or stock_names[k.status] }}">{{ k.name|city }}<span class="sr-only">: {{ stock_names[k.status] }}</span></span>
 {%- endfor -%}
 {%- if d.stores_checked -%}
 <a class="stores" href="/products/{{ d.product_id }}#stock">in stock at {{ d.stores_in_stock }} of {{ d.stores_checked }} store{{ 's' if d.stores_checked != 1 }}</a>

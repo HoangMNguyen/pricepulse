@@ -44,17 +44,18 @@
         <dt>90-day range</dt><dd class="num">${{ '%.2f' % product.min_price_90d }} – ${{ '%.2f' % product.max_price_90d }}</dd>{% endif %}
         <dt>Tracked</dt><dd>{{ product.observations_90d }} check{{ 's' if product.observations_90d != 1 }} in the last 90 days</dd>
         <dt>Last checked</dt><dd><time datetime="{{ product.current_observed_at.isoformat() }}" data-rel>{{ product.current_observed_at.strftime('%Y-%m-%d %H:%M UTC') }}</time></dd>
-        {# Delivery in the retailer's own sentence, then the stores that have it by state, and
-           the others, each with the retailer's sentence, folded away. app.js puts the stores
-           ticked under "In stock at" first. #}
+        {# Delivery is whether the retailer sells the product online: nothing here knows
+           whether it reaches an address. #}
+        {% if product.sold_online is not none %}<dt>Delivery</dt><dd id="delivery">
+          {% if product.sold_online %}<span class="at in_stock">Available</span> <small>{{ product.source|upper }} sells this online. Whether it reaches your address is for {{ product.source|upper }} to say.</small>
+          {% else %}<span class="at not_sold">Not available</span> <small>{{ product.source|upper }} sells this in stores only.</small>{% endif %}
+        </dd>{% endif %}
+        {# The stores that have it by state, and the others, each with the retailer's sentence,
+           folded away. app.js puts the stores ticked under "In stock at" first. #}
         {% if product.stock %}<dt>Stock</dt><dd id="stock">
-          {% set stores = product.stock|rejectattr('place', 'equalto', 'delivery')|list %}
+          {% set stores = product.stock %}
           {% set have = stores|selectattr('status', 'in', in_stock)|list %}
           {% set rest = stores|rejectattr('status', 'in', in_stock)|list %}
-          {% for k in product.stock|selectattr('place', 'equalto', 'delivery') %}
-          <p class="at {{ k.status }}">{{ k.note or ('Delivery: ' ~ stock_names[k.status]) }} <small>ZIP {{ k.name }}</small></p>
-          {% endfor %}
-          {% if stores %}
           <p id="my-stores" class="stock" hidden><b>Your stores</b></p>
           <p class="stores-sum">In stock at {{ have|length }} of {{ stores|length }} store{{ 's' if stores|length != 1 }}</p>
           {% if have %}<ul class="stock-list have">
@@ -66,7 +67,6 @@
               {% for k in rest|by_state %}<li class="at {{ k.status }}" data-place="{{ k.place }}" data-name="{{ k.name }}">{{ k.note or (k.name ~ ': ' ~ stock_names[k.status]) }}</li>{% endfor %}
             </ul>
           </details>{% endif %}
-          {% endif %}
           <p class="fine">{{ product.source|upper }}'s own status at the last check. A store that is not listed was not checked.</p>
         </dd>{% endif %}
       </dl>

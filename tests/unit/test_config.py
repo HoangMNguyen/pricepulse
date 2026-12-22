@@ -15,31 +15,23 @@ def test_recipients_from_comma_separated_env(monkeypatch: pytest.MonkeyPatch) ->
     assert s.alert_min_discount_pct == Decimal("15")
 
 
-def test_ikea_stock_places_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("IKEA_ZIP", "IKEA_STORES"):
-        monkeypatch.delenv(name, raising=False)
-    unset = Settings(_env_file=None)
-    assert (unset.ikea_zip, unset.ikea_stores) == (None, [])
-    monkeypatch.setenv("IKEA_ZIP", "19145")
+def test_ikea_stores_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("IKEA_STORES", raising=False)
+    assert Settings(_env_file=None).ikea_stores == []
     monkeypatch.setenv("IKEA_STORES", "211, 026,1129")
-    s = Settings(_env_file=None)
-    assert (s.ikea_zip, s.ikea_stores) == ("19145", ["211", "026", "1129"])  # codes stay text
+    assert Settings(_env_file=None).ikea_stores == ["211", "026", "1129"]  # codes stay text
 
 
 @pytest.mark.parametrize(
-    ("name", "value"),
+    "value",
     [
-        ("IKEA_ZIP", "1914"),
-        ("IKEA_ZIP", "Philadelphia"),
-        ("IKEA_STORES", "211,Conshohocken"),
-        ("IKEA_STORES", "２１１"),  # digits, but not the ASCII ones a store code is made of
-        ("IKEA_STORES", ",".join(str(100 + i) for i in range(MAX_IKEA_STORES + 1))),
+        "211,Conshohocken",
+        "２１１",  # digits, but not the ASCII ones a store code is made of
+        ",".join(str(100 + i) for i in range(MAX_IKEA_STORES + 1)),
     ],
 )
-def test_malformed_ikea_stock_places_are_rejected(
-    monkeypatch: pytest.MonkeyPatch, name: str, value: str
-) -> None:
-    monkeypatch.setenv(name, value)
+def test_malformed_ikea_stores_are_rejected(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("IKEA_STORES", value)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
 

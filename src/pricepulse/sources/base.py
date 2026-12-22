@@ -24,8 +24,11 @@ class Source(Protocol):
     # Dashboard columns: `list_price` when the retailer publishes list prices and offer
     # windows; `history` when it only flags sales and our 90-day history is the baseline.
     layout: Literal["list_price", "history"]
+    # Whether the retailer says of each product if it sells it online. One it does not is
+    # labelled `in_store_only`, and the dashboard says "Delivery" of every other.
+    online_sale_known: bool
 
-    # `settings` carries what a run may be configured with (IKEA: the stock places to ask about).
+    # `settings` carries what a run may be configured with (IKEA: the stores to ask about).
     def fetch(self, client: httpx.Client, settings: Settings) -> dict[str, Any]: ...
 
     def parse(self, raw: dict[str, Any]) -> list[ProductSnapshot]: ...

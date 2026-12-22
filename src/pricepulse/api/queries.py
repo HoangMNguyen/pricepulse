@@ -15,13 +15,14 @@ from fastapi import HTTPException
 from sqlalchemy import Connection, text
 
 from pricepulse.config import MAX_IKEA_STORES
-from pricepulse.domain.models import DELIVERY, IN_STOCK, LABELS
+from pricepulse.domain.models import IN_STOCK, LABELS
 from pricepulse.domain.pricing import discount_pct
+from pricepulse.sources import SOURCES
 
 MAX_LIMIT = 200
 MAX_SIZES = 20  # size names per request
 MAX_SIZE_LEN = 20  # characters per size name
-MAX_PLACES = MAX_IKEA_STORES + 1  # stock places per request: every store fetched, and delivery
+MAX_PLACES = MAX_IKEA_STORES  # stock places per request: every store fetched
 MAX_PLACE_LEN = 12  # characters per place code
 
 # key -> (column, direction). Dict order is the UI order.
@@ -59,17 +60,18 @@ LABEL_NAMES = {
     "select_variants": "select colours/sizes",
     "coming_soon": "coming soon",
 }
-# Display text per stock status, for either kind of place (delivery, a store).
+# Display text per stock status at a store.
 STOCK_NAMES = {
     "in_stock": "available",
     "low": "running low",
-    "limited": "with conditions",
     "order": "order in store",
     "out": "unavailable",
     "not_sold": "not sold",
 }
 # Display text per retailer tag; anything else is shown as its sentence-cased code.
 TAG_NAMES = {"FAMILY_PRICE": "IKEA Family price", "discount": "Sale"}
+# The retailers that say which products they do not sell online (`in_store_only`).
+ONLINE_SALE_KNOWN = frozenset(code for code, s in SOURCES.items() if s.online_sale_known)
 
 
 def tag_name(tag: str | None) -> str | None:
@@ -91,8 +93,8 @@ _SUMMARY_FROM = "FROM product_price_summary s JOIN product p ON p.id = s.product
 
 
 def _summary_select(places: str) -> str:
-    """A product's summary row with its stock: the entries of the places `places` selects (a
-    condition over `k`), delivery first, and how many stores were checked and have it."""
+    """A product's summary row with its stock: the entries of the stores `places` selects (a
+    condition over `k`) by name, and how many stores were checked and have it."""
     return f"""
     SELECT s.product_id, s.source, s.name, s.category, s.url, s.image_url, s.currency,
            s.first_seen_at, s.last_seen_at, s.current_price, s.current_observed_at,
@@ -105,20 +107,19 @@ def _summary_select(places: str) -> str:
     CROSS JOIN LATERAL (
       SELECT COALESCE(jsonb_agg(jsonb_build_object('place', k.place, 'name', k.place_name,
                                                    'status', k.status, 'note', k.note)
-                                ORDER BY k.place <> '{DELIVERY}', k.place_name)
+                                ORDER BY k.place_name)
                         FILTER (WHERE {places}),
                       CAST('[]' AS jsonb)) AS stock,
-             count(*) FILTER (WHERE k.place <> '{DELIVERY}') AS stores_checked,
-             count(*) FILTER (WHERE k.place <> '{DELIVERY}' AND k.status = ANY(:in_stock))
-               AS stores_in_stock
+             count(*) AS stores_checked,
+             count(*) FILTER (WHERE k.status = ANY(:in_stock)) AS stores_in_stock
       FROM product_stock k
       WHERE k.product_id = s.product_id AND {_STOCK_IS_CURRENT}
     ) st
     """  # noqa: S608 - constants
 
 
-# A list row carries delivery and the places asked for with `stock`; a product, every place.
-_LIST_SELECT = _summary_select(f"k.place = '{DELIVERY}' OR k.place = ANY(CAST(:stock AS text[]))")
+# A list row carries the stores asked for with `stock`; a product, every store.
+_LIST_SELECT = _summary_select("k.place = ANY(CAST(:stock AS text[]))")
 _PRODUCT_SELECT = _summary_select("true")
 
 
@@ -156,7 +157,7 @@ def clean_sizes(values: Iterable[str]) -> tuple[str, ...]:
 
 
 def clean_places(values: Iterable[str]) -> tuple[str, ...]:
-    """The same for stock place codes (`delivery`, a store code)."""
+    """The same for stock place codes, which are store codes."""
     return _clean(values, "stock", MAX_PLACES, MAX_PLACE_LEN)
 
 
@@ -197,6 +198,10 @@ def row_to_dict(row: Any, now: datetime | None = None) -> dict[str, Any]:
     d["is_new"] = d["first_seen_at"] >= now - timedelta(hours=24)
     d["drop_vs_previous_pct"] = discount_pct(d["current_price"], d.get("previous_price"))
     d["days_left"] = (d["valid_to"] - now.date()).days if d.get("valid_to") else None
+    # Whether the retailer sells it online; None when the retailer does not say. That is all
+    # the pages know about delivery: whether it reaches an address is the retailer's to answer.
+    known = d["source"] in ONLINE_SALE_KNOWN
+    d["sold_online"] = "in_store_only" not in d["labels"] if known else None
     return d
 
 
@@ -359,17 +364,17 @@ def size_counts(conn: Connection, source: str, category: str | None) -> list[tup
 
 
 def stock_places(conn: Connection, source: str) -> list[dict[str, Any]]:
-    """The places a retailer's stock was last checked at, delivery first, each with the number
-    of products in stock there, as ingestion counted them. Empty for a retailer without stock
+    """The stores a retailer's stock was last checked at, by name, each with the number of
+    products in stock there, as ingestion counted them. Empty for a retailer without stock
     data."""
     rows = conn.execute(
         text(
-            f"""
+            """
             SELECT sp.place, sp.name, sp.in_stock AS products
             FROM stock_place sp JOIN source src ON src.id = sp.source_id
             WHERE src.code = :source
-            ORDER BY sp.place <> '{DELIVERY}', sp.name
-            """  # noqa: S608 - constant
+            ORDER BY sp.name
+            """
         ),
         {"source": source},
     ).all()

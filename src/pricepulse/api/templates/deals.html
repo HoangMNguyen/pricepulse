@@ -48,18 +48,17 @@
     </div>
   </details>
   {% endif %}
-  {# Its options are the places of the retailer's last check, whatever the other filters:
-     delivery, then the stores under their state. #}
+  {# Its options are the stores of the retailer's last check, whatever the other filters, under
+     their state. #}
   {% if stock_groups %}
   <details class="ctl secondary picker" id="stock-picker">
     <summary><span>In stock at</span><b id="stock-count">{{ params.stock|length or '' }}</b></summary>
     <div class="picker-panel">
-      <p class="picker-note">Any of the places you tick, at the last check</p>
+      <p class="picker-note">Any of the stores you tick, at the last check</p>
       {% for heading, places in stock_groups %}
       <fieldset><legend>{{ heading }}</legend>
         {% for p in places %}
-        {% set delivery = p.place == 'delivery' %}
-        <label class="chip"><input type="checkbox" id="stock-{{ p.place }}" name="stock" value="{{ p.place }}" data-label="{{ 'Delivery' if delivery else p.name }}" {% if p.place in params.stock %}checked{% endif %}>{{ 'ZIP ' ~ p.name if delivery else p.name|city }} <small>{{ p.products }}</small></label>
+        <label class="chip"><input type="checkbox" id="stock-{{ p.place }}" name="stock" value="{{ p.place }}" data-label="{{ p.name }}" {% if p.place in params.stock %}checked{% endif %}>{{ p.name|city }} <small>{{ p.products }}</small></label>
         {% endfor %}
       </fieldset>
       {% endfor %}
@@ -116,7 +115,7 @@
     <a class="chip remove" data-pick-remove="size" href="/?{{ qs(params, size=params.size|reject('equalto', name)|list, cursor=None) }}" hx-get="/?{{ qs(params, size=params.size|reject('equalto', name)|list, cursor=None) }}">Size: {{ name }} ×</a>
     {% endfor %}
     {% for place in params.stock %}
-    <a class="chip remove" data-pick-remove="stock" href="/?{{ qs(params, stock=params.stock|reject('equalto', place)|list, cursor=None) }}" hx-get="/?{{ qs(params, stock=params.stock|reject('equalto', place)|list, cursor=None) }}">In stock: {{ 'Delivery' if place == 'delivery' else place_names.get(place, place) }} ×</a>
+    <a class="chip remove" data-pick-remove="stock" href="/?{{ qs(params, stock=params.stock|reject('equalto', place)|list, cursor=None) }}" hx-get="/?{{ qs(params, stock=params.stock|reject('equalto', place)|list, cursor=None) }}">In stock: {{ place_names.get(place, place) }} ×</a>
     {% endfor %}
     {% if params.label %}{{ chip('Label: ' ~ label_names[params.label], qs(params, label=None, cursor=None)) }}{% endif %}
     {% if params.min_discount %}{{ chip('At least ' ~ params.min_discount ~ '% off', qs(params, min_discount=None, cursor=None)) }}{% endif %}
@@ -130,7 +129,7 @@
     {% endif %}
   </p>
   <button type="button" class="chip use-mine" data-use="size" data-text="Use my sizes" hidden></button>
-  <button type="button" class="chip use-mine" data-use="stock" data-text="Use my places" hidden></button>
+  <button type="button" class="chip use-mine" data-use="stock" data-text="Use my stores" hidden></button>
 </div>
 
 <div class="results-head">

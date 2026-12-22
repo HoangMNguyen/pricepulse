@@ -90,9 +90,13 @@ def _ingest_ikea_fixture(engine: Engine, settings: Settings) -> ProcessResult:
             },
         ],
         "stock": {
-            "zip": "19145",
-            "delivery": {"00473546": ["HIGH_IN_STOCK", "Available for delivery"]},
-            "stores": [],
+            "stores": [
+                {
+                    "store": "211",
+                    "name": "Conshohocken, PA",
+                    "items": {"00473546": ["HIGH_IN_STOCK", "In stock in ", ""]},
+                }
+            ],
             "requests": 1,
         },
     }
@@ -141,9 +145,9 @@ def test_api_queries_run_as_app_ro(
         assert len(items) == 5 and total == 5
         assert queries.stats(c) and queries.categories(c)
         assert queries.stock_places(c, "ikea") == [
-            {"place": "delivery", "name": "19145", "products": 1}
+            {"place": "211", "name": "Conshohocken, PA", "products": 1}
         ]
-        assert queries.count_deals(c, queries.DealFilters(stock=("delivery",))) == 1
+        assert queries.count_deals(c, queries.DealFilters(stock=("211",))) == 1
         assert queries.get_history(c, items[0]["product_id"], 730)  # price_observation itself
     with app_ro_engine.connect() as c, pytest.raises(Exception, match="permission denied"):
         c.execute(text("INSERT INTO source (code, name, base_url) VALUES ('x', 'x', 'x')"))

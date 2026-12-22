@@ -379,19 +379,17 @@ button.more { margin: .25rem 0; padding: .35rem 1.25rem; font-size: .85rem; }
 .stock { display: flex; flex-wrap: wrap; gap: .1rem .75rem; margin-top: .25rem; font-size: .75rem; }
 .at { display: inline-flex; align-items: center; gap: .3rem; color: var(--text); white-space: nowrap; }
 .at::before { content: ""; flex: none; box-sizing: border-box; width: .5rem; height: .5rem; border-radius: 50%; background: var(--good); }
-.at:is(.low, .limited, .order)::before { border-radius: 1px; background: var(--amber); transform: rotate(45deg) scale(.85); }
+.at:is(.low, .order)::before { border-radius: 1px; background: var(--amber); transform: rotate(45deg) scale(.85); }
 .at:is(.out, .not_sold) { color: var(--muted); }
 .at:is(.out, .not_sold)::before { border: 1px solid var(--muted); background: transparent; }
 .stock .at:is(.out, .not_sold) { text-decoration: line-through; }
 .stock .stores { color: var(--muted); white-space: nowrap; }
 .stock-list { display: grid; gap: .15rem; margin: 0 0 .3rem; padding: 0; }
 .stock-list li { margin: 0; list-style: none; white-space: normal; }
-.stock-list small, #stock > p small { margin-left: .2rem; color: var(--muted); }
-/* The product page: delivery, the visitor's own stores, then every store that has it side by
-   side and the others folded away. */
+.stock-list small, #delivery small { margin-left: .2rem; color: var(--muted); }
+/* The product page: the visitor's own stores, then every store that has it side by side and
+   the others folded away. */
 #stock > p { margin: 0 0 .3rem; }
-#stock > p.at { display: flex; white-space: normal; }
-#stock > p.at small { flex: none; }
 #my-stores { font-size: inherit; }
 #my-stores[hidden] { display: none; }
 .stores-sum { font-weight: 600; }

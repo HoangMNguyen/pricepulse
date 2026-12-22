@@ -53,16 +53,13 @@ def synthetic_ikea(price: str, fetched_at: str, list_price: str | None = None) -
     return raw
 
 
-DELIVERABLE = ["HIGH_IN_STOCK", "Available for delivery"]
 CONSHOHOCKEN, PARAMUS = "Conshohocken, PA", "Paramus, NJ"
 
 
-def ikea_stock(delivery: list[str], stores: dict[str, tuple[str, dict[str, list]]]) -> dict:
-    """A payload's `stock` as the IKEA adapter keeps it: the items deliverable to the ZIP code
-    and, per store code, the store's name and its [status, prefix, suffix] per item."""
+def ikea_stock(stores: dict[str, tuple[str, dict[str, list]]]) -> dict:
+    """A payload's `stock` as the IKEA adapter keeps it: per store code, the store's name and
+    its [status, prefix, suffix] per item."""
     return {
-        "zip": "19145",
-        "delivery": dict.fromkeys(delivery, DELIVERABLE),
         "stores": [
             {"store": code, "name": name, "items": items} for code, (name, items) in stores.items()
         ],
@@ -211,7 +208,6 @@ def test_stock_mirrors_the_latest_payload(conn: Engine, settings: Settings) -> N
     first, second = days_ago(2), days_ago(1)
     day1 = ikea_raw(first)
     day1["stock"] = ikea_stock(
-        ["00473546", "00434277"],
         {
             "211": (
                 CONSHOHOCKEN,
@@ -237,14 +233,11 @@ def test_stock_mirrors_the_latest_payload(conn: Engine, settings: Settings) -> N
     run_process(s.put(f"raw/ikea/{first[:10]}/s1.json.gz", day1), settings, conn)
     assert rows() == [
         ("00434277", "211", "not_sold"),
-        ("00434277", "delivery", "in_stock"),
         ("00473546", "211", "in_stock"),
         ("00473546", "409", "low"),
-        ("00473546", "delivery", "in_stock"),
     ]
     with conn.connect() as c:
         assert queries.stock_places(c, "ikea") == [
-            {"place": "delivery", "name": "19145", "products": 2},
             {"place": "211", "name": CONSHOHOCKEN, "products": 1},  # not sold is not in stock
             {"place": "409", "name": PARAMUS, "products": 1},
         ]
@@ -252,9 +245,9 @@ def test_stock_mirrors_the_latest_payload(conn: Engine, settings: Settings) -> N
     # the next day only store 211 answers, and only for one product
     day2 = ikea_raw(second)
     back = {"00473546": ["OUT_OF_STOCK", "Back in ", " in 1 week"]}
-    day2["stock"] = ikea_stock(["00473546"], {"211": (CONSHOHOCKEN, back)})
+    day2["stock"] = ikea_stock({"211": (CONSHOHOCKEN, back)})
     run_process(s.put(f"raw/ikea/{second[:10]}/s2.json.gz", day2), settings, conn)
-    assert rows() == [("00473546", "211", "out"), ("00473546", "delivery", "in_stock")]
+    assert rows() == [("00473546", "211", "out")]
     with conn.connect() as c:
         row = c.execute(
             text("SELECT place_name, note, checked_at FROM product_stock WHERE place = '211'")
@@ -264,20 +257,17 @@ def test_stock_mirrors_the_latest_payload(conn: Engine, settings: Settings) -> N
 
     # day 1 again, processed late: the source's stock already comes from a newer payload
     run_process(s.put(f"raw/ikea/{first[:10]}/late.json.gz", day1), settings, conn)
-    assert rows() == [("00473546", "211", "out"), ("00473546", "delivery", "in_stock")]
+    assert rows() == [("00473546", "211", "out")]
     with conn.connect() as c:
         ids = dict(c.execute(text("SELECT external_id, id FROM product")).all())
         product = queries.get_product(c, ids["00473546"])
-        shown = [(k["place"], k["status"]) for k in product["stock"]]
-        assert shown == [("delivery", "in_stock"), ("211", "out")]
+        assert [(k["place"], k["status"]) for k in product["stock"]] == [("211", "out")]
         assert (product["stores_checked"], product["stores_in_stock"]) == (1, 0)
         assert queries.get_product(c, ids["00434277"])["stock"] == []
         assert queries.stock_places(c, "ikea") == [
-            {"place": "delivery", "name": "19145", "products": 1},
             {"place": "211", "name": CONSHOHOCKEN, "products": 0},
         ]
         assert queries.count_deals(c, queries.DealFilters(source="ikea", stock=("409",))) == 0
-        assert queries.count_deals(c, queries.DealFilters(source="ikea", stock=("delivery",))) == 1
 
     # a payload without a stock stage (switched off, or it failed) leaves the source with none
     third = days_ago(0)

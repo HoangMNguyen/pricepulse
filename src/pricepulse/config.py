@@ -40,9 +40,8 @@ class Settings(BaseSettings):
     run_lease_s: int = 600
     min_products: dict[str, int] = Field(default_factory=dict)
 
-    # IKEA stock (both unset: none is fetched). `ikea_zip`: the ZIP code whose home-delivery
-    # status is recorded. `ikea_stores`: the store codes whose stock is, comma-separated.
-    ikea_zip: str | None = Field(default=None, pattern=r"^[0-9]{5}$")
+    # IKEA stock: the codes of the stores whose stock is recorded, comma-separated (unset: none
+    # is fetched).
     ikea_stores: Annotated[list[StoreCode], NoDecode] = Field(
         default_factory=list, max_length=MAX_IKEA_STORES
     )

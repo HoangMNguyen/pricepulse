@@ -406,28 +406,34 @@ def test_sold_out_products_hidden_from_deals_by_default(client: TestClient, conn
 
 
 CONSHOHOCKEN, PARAMUS, SOUTH_PHILLY = "Conshohocken, PA", "Paramus, NJ", "South Philadelphia, PA"
-LIMITED = "Delivery available for orders over 50 lbs"
 LOW = f"Running low in {CONSHOHOCKEN}"
 NOT_SOLD = f"Not sold at {PARAMUS}"
+SOLD_ONLINE = (
+    '<span class="at in_stock" title="Sold online. Delivery depends on your address.">'
+    'Delivery<span class="sr-only">: sold online</span></span>'
+)
 
 
 def seed_stock(conn: Engine) -> None:
-    """Shelf 12: delivery with conditions, running low in Conshohocken, in stock in South
-    Philadelphia, not sold in Paramus. Shelf 11: no delivery, in stock in Paramus (no sentence
-    given). Shelf 10: a row an earlier payload left behind, older than the product's last
-    check, so unknown. `stock_place` holds the counts ingestion would have made of them."""
+    """Shelf 12: running low in Conshohocken, in stock in South Philadelphia, not sold in
+    Paramus. Shelf 11: not sold online, in stock in Paramus (no sentence given). Shelf 10: a
+    row an earlier payload left behind, older than the product's last check, so unknown.
+    `stock_place` holds the counts ingestion would have made of them."""
     rows = [
-        ("KALLAX shelf 12", "delivery", "19145", "limited", LIMITED, "0 seconds"),
         ("KALLAX shelf 12", "211", CONSHOHOCKEN, "low", LOW, "0 seconds"),
         ("KALLAX shelf 12", "215", SOUTH_PHILLY, "in_stock", None, "0 seconds"),
         ("KALLAX shelf 12", "409", PARAMUS, "not_sold", NOT_SOLD, "0 seconds"),
-        ("KALLAX shelf 11", "delivery", "19145", "out", "Currently unavailable", "0 seconds"),
         ("KALLAX shelf 11", "409", PARAMUS, "in_stock", None, "0 seconds"),
         ("KALLAX shelf 10", "211", CONSHOHOCKEN, "in_stock", None, "2 days"),
     ]
     keys = ("product", "place", "place_name", "status", "note", "age")
-    places = {"delivery": "19145", "211": CONSHOHOCKEN, "215": SOUTH_PHILLY, "409": PARAMUS}
+    places = {"211": CONSHOHOCKEN, "215": SOUTH_PHILLY, "409": PARAMUS}
     with conn.begin() as c:
+        c.execute(
+            text(
+                """UPDATE product SET labels = '["in_store_only"]' WHERE name = 'KALLAX shelf 11'"""
+            )
+        )
         c.execute(
             text(
                 "INSERT INTO product_stock (product_id, place, place_name, status, note, "
@@ -445,12 +451,11 @@ def seed_stock(conn: Engine) -> None:
         )
 
 
-def test_stock_per_place_on_the_api(client: TestClient, conn: Engine) -> None:
-    """A listed deal carries its delivery status, the stock at the places asked for and how
-    many stores have it; a product carries every place. `?stock=` keeps the deals in stock at
-    any of the given places."""
+def test_stock_per_store_on_the_api(client: TestClient, conn: Engine) -> None:
+    """A listed deal carries the stock at the stores asked for and how many stores have it; a
+    product carries every store. `?stock=` keeps the deals in stock at any of the given
+    stores."""
     seed_stock(conn)
-    delivery = {"place": "delivery", "name": "19145", "status": "limited", "note": LIMITED}
 
     def listed(*places: str) -> dict[str, dict]:
         params = [("source", "ikea"), *(("stock", p) for p in places)]
@@ -458,19 +463,17 @@ def test_stock_per_place_on_the_api(client: TestClient, conn: Engine) -> None:
 
     items = listed()
     shelf = items["KALLAX shelf 12"]
-    assert shelf["stock"] == [delivery]  # no place asked for: delivery only
+    assert shelf["stock"] == []  # no store asked for
     assert (shelf["stores_checked"], shelf["stores_in_stock"]) == (3, 2)  # not sold: not in stock
     for name in ("KALLAX shelf 10", "KALLAX shelf 1"):  # a row left behind; no row at all
         assert (items[name]["stock"], items[name]["stores_checked"]) == ([], 0)
     asked = listed("409", "211")
-    assert asked["KALLAX shelf 12"]["stock"] == [  # delivery first, then those stores by name
-        delivery,
+    assert asked["KALLAX shelf 12"]["stock"] == [  # those stores, by name
         {"place": "211", "name": CONSHOHOCKEN, "status": "low", "note": LOW},
         {"place": "409", "name": PARAMUS, "status": "not_sold", "note": NOT_SOLD},
     ]
     detail = client.get(f"/v1/products/{shelf['product_id']}").json()
     assert [(k["place"], k["status"]) for k in detail["stock"]] == [
-        ("delivery", "limited"),
         ("211", "low"),
         ("409", "not_sold"),
         ("215", "in_stock"),
@@ -480,34 +483,31 @@ def test_stock_per_place_on_the_api(client: TestClient, conn: Engine) -> None:
     def in_stock_at(*places: str) -> list[str]:
         return sorted(listed(*places))
 
-    assert in_stock_at("delivery") == ["KALLAX shelf 12"]  # with conditions counts, out does not
     assert in_stock_at("211") == ["KALLAX shelf 12"]  # running low counts; shelf 10's row is old
     assert in_stock_at("409") == ["KALLAX shelf 11"]  # not sold there does not count
-    assert in_stock_at("409", "delivery") == ["KALLAX shelf 11", "KALLAX shelf 12"]  # any of them
-    assert in_stock_at("999") == []  # a place nobody checked
+    assert in_stock_at("409", "211") == ["KALLAX shelf 11", "KALLAX shelf 12"]  # any of them
+    assert in_stock_at("999") == []  # a store nobody checked
+    assert in_stock_at("delivery") == []  # not a place: delivery is not stock anywhere
     every_place = [("stock", str(n)) for n in range(queries.MAX_PLACES)]
     assert client.get("/v1/deals", params=every_place).status_code == 200
     assert client.get("/v1/deals", params=[*every_place, ("stock", "x")]).status_code == 422
 
 
-def test_stock_per_place_on_the_pages(client: TestClient, conn: Engine) -> None:
-    """The retailer page offers the checked places under their state with their in-stock
-    counts. A row shows delivery, the places ticked and how many stores have the product; the
-    choice is URL state like every other filter. The product page lists the stores that have
-    it and folds the others away, each with the retailer's sentence."""
+def test_stock_per_store_on_the_pages(client: TestClient, conn: Engine) -> None:
+    """The retailer page offers the checked stores under their state with their in-stock
+    counts. A row shows the stores ticked and how many stores have the product; the choice is
+    URL state like every other filter. The product page lists the stores that have it and
+    folds the others away, each with the retailer's sentence."""
     seed_stock(conn)
     everything = {"source": "ikea", "dropped_within": "all"}
     page = client.get("/", params=everything).text
     offered = re.findall(r'name="stock" value="([^"]+)"[^>]*>([^<]+) <small>(\d+)</small>', page)
     assert offered == [
-        ("delivery", "ZIP 19145", "1"),
         ("409", "Paramus", "1"),
         ("211", "Conshohocken", "1"),
         ("215", "South Philadelphia", "1"),
     ]
-    assert re.findall(r"<legend>([^<]+)</legend>", page) == ["Delivery", "NJ", "PA"]
-    assert page.count('<span class="stock">') == 2
-    assert f'<span class="at limited" title="{LIMITED} · ZIP 19145">Delivery<span' in page
+    assert re.findall(r"<legend>([^<]+)</legend>", page) == ["NJ", "PA"]
     assert ">in stock at 2 of 3 stores</a>" in page and ">in stock at 1 of 1 store</a>" in page
     assert "Conshohocken<span" not in page  # a store is named on a row once it is ticked
     both = client.get("/", params=[*everything.items(), ("stock", "211"), ("stock", "409")]).text
@@ -532,7 +532,6 @@ def test_stock_per_place_on_the_pages(client: TestClient, conn: Engine) -> None:
 
     pids = {i["name"]: i["product_id"] for i in client.get("/v1/deals").json()["items"]}
     html = client.get(f"/products/{pids['KALLAX shelf 12']}").text
-    assert f'<p class="at limited">{LIMITED} <small>ZIP 19145</small></p>' in html
     assert "In stock at 2 of 3 stores" in html
     have, rest = html.split('<details class="stock-rest">')
     assert re.findall(r'<li class="at (\w+)" data-place="(\d+)" data-name="([^"]+)"', have) == [
@@ -544,10 +543,43 @@ def test_stock_per_place_on_the_pages(client: TestClient, conn: Engine) -> None:
     assert f'<li class="at not_sold" data-place="409" data-name="{PARAMUS}">{NOT_SOLD}</li>' in rest
     assert "A store that is not listed was not checked." in html
     html = client.get(f"/products/{pids['KALLAX shelf 11']}").text
-    assert '<p class="at out">Currently unavailable <small>ZIP 19145</small></p>' in html
     assert "In stock at 1 of 1 store<" in html and "stock-rest" not in html
     assert f'data-name="{PARAMUS}" title="available">{PARAMUS}</li>' in html  # no sentence given
     assert 'id="stock"' not in client.get(f"/products/{pids['KALLAX shelf 10']}").text
+
+
+def test_delivery_says_whether_the_retailer_sells_the_product_online(
+    client: TestClient, conn: Engine
+) -> None:
+    """IKEA says which products it does not sell online, so its rows and product pages say
+    "Delivery" of every other, with no ZIP code and no stock status. UNIQLO does not say."""
+    seed_stock(conn)  # shelf 11 is not sold online
+    page = client.get("/", params={"source": "ikea", "dropped_within": "all"}).text
+    rows = {
+        re.search(r'<a href="/products/\d+">([^<]+)</a>', row)[1]: row
+        for row in page.split("<tr>")[2:]
+    }
+    assert len(rows) == 13
+    without = [name for name, row in rows.items() if SOLD_ONLINE not in row]
+    assert without == ["KALLAX shelf 11"]
+    assert "Delivery" not in rows["KALLAX shelf 11"] and "in-store only" in rows["KALLAX shelf 11"]
+    assert "ZIP" not in page and 'value="delivery"' not in page  # nothing to tick for delivery
+
+    def delivery(name: str) -> str:
+        """The text of the "Delivery" fact on the page of the product called `name`."""
+        pid = client.get("/v1/deals", params={"q": name, "limit": 1}).json()["items"][0]
+        html = client.get(f"/products/{pid['product_id']}").text
+        fact = re.search(r'<dt>Delivery</dt><dd id="delivery">(.*?)</dd>', html, re.DOTALL)
+        return " ".join(re.sub(r"<[^>]+>", " ", fact[1]).split()) if fact else ""
+
+    assert delivery("KALLAX shelf 12") == (
+        "Available IKEA sells this online. Whether it reaches your address is for IKEA to say."
+    )
+    assert delivery("KALLAX shelf 11") == "Not available IKEA sells this in stores only."
+    assert delivery("BILLY bookcase").startswith("Available ")  # no stock rows needed
+    assert delivery("AIRism tee") == ""
+    uniqlo = client.get("/", params={"source": "uniqlo", "dropped_within": "all"}).text
+    assert "AIRism tee" in uniqlo and "Delivery" not in uniqlo
 
 
 def test_dashboard_sort_and_filters_are_url_state(client: TestClient) -> None:

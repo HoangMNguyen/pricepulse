@@ -16,8 +16,8 @@ from pricepulse.sources.ikea import LAST_CHANCE_SORTS, IkeaSource
 from pricepulse.sources.uniqlo import UniqloSource
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
-# No stock places, whatever the environment says.
-NO_STOCK = Settings(_env_file=None, ikea_zip=None, ikea_stores=[])
+# No stores to ask about, whatever the environment says.
+NO_STOCK = Settings(_env_file=None, ikea_stores=[])
 STORES = {"211": "Conshohocken, PA", "409": "Paramus, NJ"}
 
 
@@ -36,11 +36,6 @@ def ikea_raw() -> dict:
     }
 
 
-def delivery(status: str, text: str) -> dict:
-    """An `availability` entry as IKEA sends it when the request carries `zip`."""
-    return {"type2": "HOME_DELIVERY", "status": status, "text": text}
-
-
 def at_store(status: str, prefix: str, store: str, suffix: str = "") -> dict:
     """An `availability` entry as IKEA sends it when the request carries `store`."""
     return {
@@ -52,12 +47,10 @@ def at_store(status: str, prefix: str, store: str, suffix: str = "") -> dict:
     }
 
 
-def ikea_stock(delivery: dict[str, list], stores: dict[str, dict[str, list]]) -> dict:
-    """A payload's `stock` as the IKEA adapter keeps it: per item the delivery entry as
-    [status, text] and, per store that answered, its entry as [status, prefix, suffix]."""
+def ikea_stock(stores: dict[str, dict[str, list]]) -> dict:
+    """A payload's `stock` as the IKEA adapter keeps it: per store that answered, each item's
+    entry as [status, prefix, suffix]."""
     return {
-        "zip": "19145",
-        "delivery": delivery,
         "stores": [
             {"store": code, "name": STORES[code], "items": items} for code, items in stores.items()
         ],
@@ -176,15 +169,9 @@ def test_ikea_parse_labels_not_online_sellable_in_store_only_and_dedupes() -> No
     assert in_store_only == [items[1]["product"]["itemNo"]]
 
 
-def test_ikea_parse_attaches_stock_per_place() -> None:
+def test_ikea_parse_attaches_stock_per_store() -> None:
     raw = ikea_raw()
     raw["stock"] = ikea_stock(
-        {
-            "00473546": ["LIMITED_DELIVERY", "Delivery available for orders over 50 lbs"],
-            "00434277": ["NOT_SOLD", "Not sold for delivery"],
-            "40599596": ["HIGH_IN_STOCK", "Available for delivery"],  # no store answered for it
-            "99999999": ["HIGH_IN_STOCK", "Available for delivery"],  # not a product
-        },
         {
             "211": {
                 "00473546": ["LOW_IN_STOCK", "Running low in ", ""],
@@ -193,27 +180,44 @@ def test_ikea_parse_attaches_stock_per_place() -> None:
             "409": {
                 "00473546": ["PLACE_ORDER_IN_STORE", "Order in ", " for delivery"],
                 "00434277": ["HIGH_IN_STOCK", "In stock in ", None],
+                "99999999": ["HIGH_IN_STOCK", "In stock in ", None],  # not a product
             },
         },
     )
     snaps = {s.external_id: s for s in IkeaSource().parse(raw)}
     assert len(snaps) == 5
-    # delivery first, then the stores in the order they were asked
+    # the stores in the order they were asked
     assert snaps["00473546"].stock == (
-        Stock("delivery", "19145", "limited", "Delivery available for orders over 50 lbs"),
         Stock("211", "Conshohocken, PA", "low", "Running low in Conshohocken, PA"),
         Stock("409", "Paramus, NJ", "order", "Order in Paramus, NJ for delivery"),
     )
     assert snaps["00434277"].stock == (
-        Stock("delivery", "19145", "not_sold", "Not sold for delivery"),
         Stock("211", "Conshohocken, PA", "out", "Back in Conshohocken, PA in 1 week"),
         Stock("409", "Paramus, NJ", "in_stock", "In stock in Paramus, NJ"),
     )
-    assert [k.place for k in snaps["40599596"].stock] == ["delivery"]
     # a product no stock response listed is unknown everywhere, not out of stock
     untouched = [s for s in snaps.values() if not s.stock]
-    assert len(untouched) == 2
+    assert len(untouched) == 3
     assert snaps["00473546"].price == Decimal("79.99")  # prices come from the price pages only
+
+
+def test_ikea_parse_does_not_read_the_delivery_status_of_an_earlier_payload() -> None:
+    """Payloads stored on 2026-12-20 and 21 also hold IKEA's delivery status for a ZIP code,
+    which was a stock place then. Parsed again, they yield the stores only."""
+    raw = ikea_raw()
+    raw["stock"] = {
+        "zip": "19145",
+        "delivery": {
+            "00473546": ["LIMITED_DELIVERY", "Delivery available for orders over 50 lbs"],
+            "40599596": ["HIGH_IN_STOCK", "Available for delivery"],
+        },
+        **ikea_stock({"211": {"00473546": ["LOW_IN_STOCK", "Running low in ", ""]}}),
+    }
+    snaps = {s.external_id: s for s in IkeaSource().parse(raw)}
+    assert snaps["00473546"].stock == (
+        Stock("211", "Conshohocken, PA", "low", "Running low in Conshohocken, PA"),
+    )
+    assert snaps["40599596"].stock == ()
 
 
 def test_ikea_parse_skips_stock_statuses_it_does_not_know(
@@ -221,12 +225,14 @@ def test_ikea_parse_skips_stock_statuses_it_does_not_know(
 ) -> None:
     raw = ikea_raw()
     raw["stock"] = ikea_stock(
-        {"00473546": ["SOMETHING_NEW", "Ships next year"]},
-        {"211": {"00473546": ["HIGH_IN_STOCK", "In stock in ", ""]}},
+        {
+            "211": {"00473546": ["SOMETHING_NEW", "Ships to ", " next year"]},
+            "409": {"00473546": ["HIGH_IN_STOCK", "In stock in ", ""]},
+        }
     )
     with caplog.at_level(logging.WARNING, logger="pricepulse.sources.ikea"):
         snaps = {s.external_id: s for s in IkeaSource().parse(raw)}
-    assert [(k.place, k.status) for k in snaps["00473546"].stock] == [("211", "in_stock")]
+    assert [(k.place, k.status) for k in snaps["00473546"].stock] == [("409", "in_stock")]
     assert "SOMETHING_NEW" in caplog.text
 
 
@@ -447,14 +453,15 @@ def ikea_stock_site(
     fail_stores: tuple[str, ...] = (),
     reshaped_store: str | None = None,
     retyped_store: str | None = None,
+    retyped_fields: tuple[str, ...] = (),
 ) -> httpx.MockTransport:
     """IKEA's search endpoint over the five fixture products: the offers page lists the first
     two, the last-chance sort orders list overlapping parts of the rest and report more than
-    one page holds. With `zip`/`store` each product carries its `availability` (and a pick-up
-    entry nothing reads); an unknown store code gets the delivery entry only. `fail_stores`
-    are answered with a 503, `reshaped_store` with a page whose `items` is no longer a list,
-    and `retyped_store` with entries whose sentences and store name are objects and one item
-    number that is a list."""
+    one page holds. With `store` each product carries its `availability`: a pick-up entry
+    nothing reads and, for a store code IKEA knows, the store's entry. `fail_stores` are
+    answered with a 503, `reshaped_store` with a page whose `items` is no longer a list, and
+    `retyped_store` with entries whose `retyped_fields` are objects and, per page, a first
+    item number that is a list."""
     index = _load("ikea_index.json")
     offers = _load("ikea_offers.json")
     items = offers["searchResultPage"]["products"]["main"]["items"]
@@ -483,15 +490,13 @@ def ikea_stock_site(
             return httpx.Response(200, json=body)
         for item in main["items"]:
             entries = [{"type2": "CLICK_COLLECT", "status": "HIGH_IN_STOCK", "text": "Pick up"}]
-            if "zip" in params:
-                entries.append(delivery("HIGH_IN_STOCK", "Available for delivery"))
             if params.get("store") in STORES:
                 entries.append(at_store("HIGH_IN_STOCK", "In stock in ", STORES[params["store"]]))
             item["product"]["availability"] = entries
         if retyped_store and params.get("store") == retyped_store:
             for item in main["items"]:
                 for entry in item["product"]["availability"]:
-                    for field in ("text", "store"):
+                    for field in retyped_fields:
                         if field in entry:
                             entry[field] = {"en": entry[field]}
             main["items"][0]["product"]["itemNo"] = [main["items"][0]["product"]["itemNo"]]
@@ -502,10 +507,12 @@ def ikea_stock_site(
 
 def test_ikea_fetch_stock_asks_the_pages_again_per_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("time.sleep", lambda _: None)  # politeness pause
+    monkeypatch.setenv("IKEA_ZIP", "19145")  # the setting that once put a ZIP code on them
     calls: list[dict] = []
-    settings = Settings(_env_file=None, ikea_zip="19145", ikea_stores=["211", "409", "211"])
+    settings = Settings(_env_file=None, ikea_stores=["211", "409", "211"])
     raw = IkeaSource().fetch(httpx.Client(transport=ikea_stock_site(calls)), settings)
-    price_calls = [c for c in calls if "store" not in c and "zip" not in c]
+    assert all("zip" not in c for c in calls)  # no ZIP code is sent, with or without a store
+    price_calls = [c for c in calls if "store" not in c]
     assert len(price_calls) == 1 + 1 + len(LAST_CHANCE_SORTS)  # index, offers, every sort order
     # one pass per store (a repeated code counts once), the stores side by side; NEWEST and
     # RELEVANCE list nothing the earlier pages of a pass did not, so they are not asked again
@@ -514,37 +521,32 @@ def test_ikea_fetch_stock_asks_the_pages_again_per_store(monkeypatch: pytest.Mon
         asked = [page for s, page in stock_calls if s == store]
         assert asked == ["FAMILY_PRICE", "PRICE_LOW_TO_HIGH", "PRICE_HIGH_TO_LOW"]
     assert len(stock_calls) == 6
-    assert all(c["zip"] == "19145" and c["size"] == "1000" for c in calls if "store" in c)
-    # the stock responses are not stored: per product the delivery status once, and one
-    # status per store, the stores in the configured order whichever answered first
+    assert all(c["size"] == "1000" for c in calls if "store" in c)
+    # the stock responses are not stored: one status per product and store, the stores in
+    # the configured order whichever answered first
     assert len(raw["requests"]) == len(price_calls)
     stock = raw["stock"]
-    assert (stock["zip"], stock["requests"]) == ("19145", 6)
+    assert set(stock) == {"stores", "requests"} and stock["requests"] == 6
     assert [(s["store"], s["name"]) for s in stock["stores"]] == list(STORES.items())
-    assert len(stock["delivery"]) == 5 and all(len(s["items"]) == 5 for s in stock["stores"])
-    assert stock["delivery"]["00473546"] == ["HIGH_IN_STOCK", "Available for delivery"]
+    assert all(len(s["items"]) == 5 for s in stock["stores"])
     assert stock["stores"][1]["items"]["00473546"] == ["HIGH_IN_STOCK", "In stock in ", ""]
     snaps = IkeaSource().parse(json.loads(json.dumps(raw)))  # as the stored payload reads back
     assert len(snaps) == 5
-    assert all([k.place for k in s.stock] == ["delivery", "211", "409"] for s in snaps)
-    assert {k.place_name for s in snaps for k in s.stock} == {"19145", *STORES.values()}
+    assert all([k.place for k in s.stock] == ["211", "409"] for s in snaps)
+    assert {k.place_name for s in snaps for k in s.stock} == set(STORES.values())
     assert {k.note for s in snaps for k in s.stock} == {
-        "Available for delivery",
         "In stock in Conshohocken, PA",
         "In stock in Paramus, NJ",
     }
 
 
-def test_ikea_fetch_stock_with_a_zip_code_and_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ikea_fetch_asks_about_no_stock_without_a_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("time.sleep", lambda _: None)  # politeness pause
     calls: list[dict] = []
-    settings = Settings(_env_file=None, ikea_zip="19145", ikea_stores=[])
-    raw = IkeaSource().fetch(httpx.Client(transport=ikea_stock_site(calls)), settings)
-    stock_calls = [c for c in calls if "zip" in c]
-    assert len(stock_calls) == 3 and all("store" not in c for c in stock_calls)  # one pass
-    assert raw["stock"]["stores"] == []
-    snaps = IkeaSource().parse(raw)
-    assert all([(k.place, k.place_name) for k in s.stock] == [("delivery", "19145")] for s in snaps)
+    raw = IkeaSource().fetch(httpx.Client(transport=ikea_stock_site(calls)), NO_STOCK)
+    assert len(calls) == 1 + 1 + len(LAST_CHANCE_SORTS)  # the price pages and nothing after
+    assert "stock" not in raw
+    assert all(s.stock == () for s in IkeaSource().parse(raw))
 
 
 def test_ikea_fetch_leaves_out_a_store_whose_stock_request_fails(
@@ -553,7 +555,7 @@ def test_ikea_fetch_leaves_out_a_store_whose_stock_request_fails(
     """A store IKEA does not answer for costs neither the prices nor the stores after it."""
     monkeypatch.setattr("time.sleep", lambda _: None)  # politeness pause + retry backoff
     calls: list[dict] = []
-    settings = Settings(_env_file=None, ikea_zip="19145", ikea_stores=["409", "211"])
+    settings = Settings(_env_file=None, ikea_stores=["409", "211"])
     site = ikea_stock_site(calls, fail_stores=("409",))
     with caplog.at_level(logging.WARNING, logger="pricepulse.sources.ikea"):
         raw = IkeaSource().fetch(httpx.Client(transport=site), settings)
@@ -561,7 +563,7 @@ def test_ikea_fetch_leaves_out_a_store_whose_stock_request_fails(
     assert "stock pass for 409 failed" in caplog.text
     snaps = IkeaSource().parse(raw)
     assert len(snaps) == 5 and all(s.price > 0 for s in snaps)
-    assert all([k.place for k in s.stock] == ["delivery", "211"] for s in snaps)
+    assert all([k.place for k in s.stock] == ["211"] for s in snaps)
 
 
 def test_ikea_fetch_leaves_out_a_store_whose_stock_response_changes_shape(
@@ -569,7 +571,7 @@ def test_ikea_fetch_leaves_out_a_store_whose_stock_response_changes_shape(
 ) -> None:
     monkeypatch.setattr("time.sleep", lambda _: None)  # politeness pause
     calls: list[dict] = []
-    settings = Settings(_env_file=None, ikea_zip="19145", ikea_stores=["409", "211"])
+    settings = Settings(_env_file=None, ikea_stores=["409", "211"])
     site = ikea_stock_site(calls, reshaped_store="409")
     with caplog.at_level(logging.WARNING, logger="pricepulse.sources.ikea"):
         raw = IkeaSource().fetch(httpx.Client(transport=site), settings)
@@ -577,7 +579,7 @@ def test_ikea_fetch_leaves_out_a_store_whose_stock_response_changes_shape(
     assert "stock pass for 409 failed" in caplog.text
     snaps = IkeaSource().parse(raw)
     assert len(snaps) == 5 and all(s.price > 0 for s in snaps)
-    assert all([k.place for k in s.stock] == ["delivery", "211"] for s in snaps)
+    assert all([k.place for k in s.stock] == ["211"] for s in snaps)
 
 
 def test_ikea_fetch_stops_asking_once_enough_stores_failed(
@@ -588,7 +590,7 @@ def test_ikea_fetch_stops_asking_once_enough_stores_failed(
     monkeypatch.setattr(ikea, "STOCK_WORKERS", 1)  # one pass at a time: a fixed order
     monkeypatch.setattr(ikea, "STOCK_MAX_FAILED", 2)
     calls: list[dict] = []
-    settings = Settings(_env_file=None, ikea_zip="19145", ikea_stores=["900", "901", "211", "409"])
+    settings = Settings(_env_file=None, ikea_stores=["900", "901", "211", "409"])
     site = ikea_stock_site(calls, fail_stores=("900", "901"))
     with caplog.at_level(logging.WARNING, logger="pricepulse.sources.ikea"):
         raw = IkeaSource().fetch(httpx.Client(transport=site), settings)
@@ -606,33 +608,39 @@ def test_ikea_fetch_stops_asking_when_the_stock_stage_runs_out_of_time(
     monkeypatch.setattr("time.sleep", lambda _: None)  # politeness pause
     monkeypatch.setattr(ikea, "STOCK_BUDGET_S", -1)  # spent before the first request
     calls: list[dict] = []
-    settings = Settings(_env_file=None, ikea_zip="19145", ikea_stores=["211", "409"])
+    settings = Settings(_env_file=None, ikea_stores=["211", "409"])
     with caplog.at_level(logging.WARNING, logger="pricepulse.sources.ikea"):
         raw = IkeaSource().fetch(httpx.Client(transport=ikea_stock_site(calls)), settings)
-    assert all("store" not in c and "zip" not in c for c in calls)
+    assert all("store" not in c for c in calls)
     assert "stopped early (its -1 s were spent): 2 passes given up" in caplog.text
-    assert raw["stock"] == {"zip": "19145", "delivery": {}, "stores": [], "requests": 0}
+    assert raw["stock"] == {"stores": [], "requests": 0}
     snaps = IkeaSource().parse(raw)
     assert len(snaps) == 5 and all(s.price > 0 and s.stock == () for s in snaps)
 
 
 def test_ikea_stock_fields_of_another_type_are_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
     """What `fetch` keeps of a stock response is text only, so the payload always parses and
-    every `Stock` it yields can be written: here delivery keeps its status without IKEA's
-    sentence, and the store, whose name is not text, is not recorded."""
+    every `Stock` it yields can be written: a store keeps its statuses without IKEA's
+    sentences, an item whose number is not text is left out, and a store whose name is not
+    text is not recorded."""
     monkeypatch.setattr("time.sleep", lambda _: None)  # politeness pause
-    calls: list[dict] = []
-    settings = Settings(_env_file=None, ikea_zip="19145", ikea_stores=["211"])
-    site = ikea_stock_site(calls, retyped_store="211")
+    settings = Settings(_env_file=None, ikea_stores=["211"])
+    site = ikea_stock_site([], retyped_store="211", retyped_fields=("prefix", "suffix"))
     raw = IkeaSource().fetch(httpx.Client(transport=site), settings)
-    kept = raw["stock"]["delivery"]
-    assert kept and all(isinstance(item_no, str) for item_no in kept)
-    assert set(map(tuple, kept.values())) == {("HIGH_IN_STOCK", None)}
-    assert raw["stock"]["stores"] == []
+    (store,) = raw["stock"]["stores"]
+    # the first product is on one page only, where its number was a list
+    assert sorted(store["items"]) == ["00434277", "00582079", "10582093", "40599596"]
+    assert set(map(tuple, store["items"].values())) == {("HIGH_IN_STOCK", None, None)}
     snaps = IkeaSource().parse(raw)
     assert len(snaps) == 5 and all(s.price > 0 for s in snaps)
     stock = {k for s in snaps for k in s.stock}
-    assert stock == {Stock("delivery", "19145", "in_stock", None)}
+    assert stock == {Stock("211", "Conshohocken, PA", "in_stock", "Conshohocken, PA")}
+
+    site = ikea_stock_site([], retyped_store="211", retyped_fields=("store",))
+    raw = IkeaSource().fetch(httpx.Client(transport=site), settings)
+    assert raw["stock"]["stores"] == []
+    snaps = IkeaSource().parse(raw)
+    assert len(snaps) == 5 and all(s.price > 0 and s.stock == () for s in snaps)
 
 
 def test_ikea_fetch_warns_about_a_store_code_ikea_does_not_answer_for(
@@ -640,11 +648,10 @@ def test_ikea_fetch_warns_about_a_store_code_ikea_does_not_answer_for(
 ) -> None:
     monkeypatch.setattr("time.sleep", lambda _: None)  # politeness pause
     calls: list[dict] = []
-    settings = Settings(_env_file=None, ikea_zip=None, ikea_stores=["999"])
+    settings = Settings(_env_file=None, ikea_stores=["999"])
     with caplog.at_level(logging.WARNING, logger="pricepulse.sources.ikea"):
         raw = IkeaSource().fetch(httpx.Client(transport=ikea_stock_site(calls)), settings)
     assert "no stock returned for store 999" in caplog.text
-    assert all("zip" not in c for c in calls)  # no ZIP code configured: none sent
     assert all(s.stock == () for s in IkeaSource().parse(raw))
 
 
