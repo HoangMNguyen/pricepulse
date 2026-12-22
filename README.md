@@ -21,10 +21,10 @@ size, price and availability.*
 - **Retailer-specific browsing:** IKEA offers and last-chance items; UNIQLO catalog listings
   with color/size availability where supplied by the retailer, and a "My sizes" filter
   remembered on the device.
-- **Where to get it (IKEA):** each deal shows IKEA's home-delivery status for one configured
-  ZIP code and how many US stores have it, with an "In stock at" filter for the stores you
-  pick and the full store list on the product page; products IKEA does not sell online are
-  labelled "in-store only".
+- **Where to get it (IKEA):** each deal says whether IKEA sells it online ("Delivery") and how
+  many US stores have it, with an "In stock at" filter for the stores you pick and the full
+  store list on the product page; products IKEA does not sell online are labelled "in-store
+  only".
 - **Search and shareable filters:** search both retailers from the home page; search, sort and
   filter a retailer's deals using URLs; delisted products retain their detail pages and
   recorded history.
@@ -98,8 +98,9 @@ See [architecture](docs/architecture.md) for transaction boundaries, schema and 
 
 - Prices and availability are snapshots from scheduled runs, not live inventory guarantees.
   IKEA stock is known only for the configured stores (the 62 US stores that answered on
-  2026-12-20) and delivery only for one configured ZIP code; UNIQLO store stock is not
-  collected at all.
+  2026-12-20). "Delivery" means IKEA sells the product online: whether it can be delivered
+  depends on the address, which IKEA answers only for a ZIP code and PricePulse sends none.
+  UNIQLO store stock is not collected at all.
 - IKEA coverage is bounded by its offers and last-chance endpoints; it is not the whole catalog.
   UNIQLO stock details can fall back to listing-level data when stock requests fail.
 - Historical discounts need prior observations when no retailer list price is available.

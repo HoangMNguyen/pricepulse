@@ -39,16 +39,16 @@ page is `noindex`.
    as Clothing, Waist, Shoes & socks, Kids, Baby, Bras, One size, Other
    (`domain/sizes.py`), limited to the selected category; a product matches when any ticked size
    is in stock. "In stock at" appears only when the retailer's last run recorded stock per
-   place (IKEA with stock places configured): the same kind of panel, one checkbox per place
-   with the number of products in stock there, "Delivery" (the ZIP code) first and then the
-   stores under their state (`domain/places.py`). It hangs from the toolbar's right edge,
-   scrolls, and on a phone opens inside the filters. A product matches when it is in stock at
-   any ticked place.
+   store (IKEA with stores configured): the same kind of panel, one checkbox per store with
+   the number of products in stock there, the stores under their state (`domain/places.py`).
+   It hangs from the toolbar's right edge, scrolls, and on a phone opens inside the filters.
+   A product matches when it is in stock at any ticked store. Delivery is not among them: it
+   is not stock at a place.
    Every change re-renders `#deals-wrap` via htmx (`hx-select`, `hx-push-url`) so every view is a
    shareable URL; without JS the form submits as a normal GET. A hidden `source` input pins the
    filters to the current retailer. Defaults stay out of the URL: the 14-day window, 0 % off and
-   blank inputs are omitted, `dropped_within=all` means no window, and sizes and places repeat
-   as `size=` and `stock=` (`delivery` or a store code).
+   blank inputs are omitted, `dropped_within=all` means no window, and sizes and stores repeat
+   as `size=` and `stock=` (a store code).
 3. Active filters (`#active-filters`): one removable chip per filter, the default window
    included ("Dropped: last 14 days ×"), and "Clear all" once anything else is set.
 4. Results head: the summary line (`#summary`, `aria-live="polite"`: products, on sale, last
@@ -57,11 +57,14 @@ page is `noindex`.
 5. Results table. Layout follows the adapter: `list_price` (IKEA: Now / Was / Off / Save /
    Dropped / Until) or `history` (UNIQLO: Now / Usual / 90-day low / Off / Save / Dropped). The
    name cell carries the subtitle, category, a colours and sizes line, badges (new, ends in
-   N days, availability labels, retailer tag) and, when stock per place is known, a mark for
-   "Delivery" and for each store ticked under "In stock at": its short name behind a green dot
-   (in stock), an amber diamond (running low, delivery with a condition, order at the store)
-   or a hollow dot with the name struck (out of stock, not sold there). The retailer's own
-   sentence is the tooltip and the status is repeated for screen readers. After the marks,
+   N days, availability labels, retailer tag) and a line of marks. "Delivery" behind a green
+   dot says the retailer sells the product online; it is shown for a retailer that says which
+   products it does not (IKEA, whose others carry the "in-store only" label), and its tooltip
+   says delivery depends on the address, which nothing here knows. Then each store ticked
+   under "In stock at": its short name behind a green dot (in stock), an amber diamond
+   (running low, order at the store) or a hollow dot with the name struck (out of stock, not
+   sold there). The retailer's own sentence is the tooltip and the status is repeated for
+   screen readers. After the marks,
    "in stock at N of M stores" counts every store checked and links to the product's stock
    list. A row never lists every store: with all of IKEA's that would be 62 marks.
    "Dropped" says what happened to the price and when:
@@ -80,9 +83,9 @@ At 720px and below the toolbar shows search and sort with a "Filters (n)" button
 rest, and each row becomes a block: thumbnail, name lines, then now / was / % off and the drop
 line. Save, 90-day low and Until are hidden there.
 
-Ticked sizes and places are remembered per retailer in `localStorage` (`pp.sizes.<code>`,
+Ticked sizes and stores are remembered per retailer in `localStorage` (`pp.sizes.<code>`,
 `pp.stock.<code>`). Links to a retailer (`a[data-retailer]`: tabs, home cards, "See all") get
-them appended, and a "Use my sizes: …" or "Use my places: …" button offers them when none is
+them appended, and a "Use my sizes: …" or "Use my stores: …" button offers them when none is
 selected.
 
 **Product page `/products/{id}`** — retailer chip, "no longer listed" badge when not current,
@@ -90,8 +93,10 @@ name, subtitle, category, retailer link; hero image (fixed 360px box, contained)
 discount and a facts line (`#price-facts`): the same drop text as the table, "lowest in 90 days"
 when it is, and what the percentage is measured against (the retailer's list price or the usual
 price). Below it: list price, offer end, retailer tag, usual price and range over 90 days, how
-many checks are on record and when the last one was, then "Stock" when it is known (`#stock`):
-the retailer's own sentence for delivery with its ZIP code, "In stock at N of M stores", the
+many checks are on record and when the last one was, then "Delivery" for a retailer that says
+which products it sells online (`#delivery`: "Available", with a sentence that the retailer
+sells it online and that delivery to an address is the retailer's to say, or "Not available",
+sold in stores only) and "Stock" when it is known (`#stock`): "In stock at N of M stores", the
 stores that have it by state with the same marks as the table, the other stores folded into
 "N other stores" with the retailer's sentence each, and a line saying a store that is not
 listed was not checked. `app.js` adds a "Your stores" line above the count for the stores

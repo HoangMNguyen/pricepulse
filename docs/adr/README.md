@@ -13,7 +13,7 @@ configuration define deployed behavior; dated cost/workload evidence lives in
 | [ADR-0004: Monthly range partitioning and a materialized summary view](0004-partitioning-and-materialized-summary.md) | Recorded decision |
 | [ADR-0005: History-derived discounts; one DB role for the API](0005-history-derived-discount-and-single-db-role-for-api.md) | Recorded decision; API role superseded by ADR-0011 |
 | [ADR-0006: GitHub OIDC deploy role scope](0006-github-oidc-deploy-role-scope.md) | Recorded decision; amended 2026-11-07 |
-| [ADR-0007: Data access etiquette — robots.txt, rate limits, minimal footprint](0007-respecting-robots-and-rate-limits.md) | Recorded decision; amended 2026-12-20 |
+| [ADR-0007: Data access etiquette — robots.txt, rate limits, minimal footprint](0007-respecting-robots-and-rate-limits.md) | Recorded decision; amended 2026-12-20 and 2026-12-22 |
 | [ADR-0008: PostgreSQL, not DynamoDB](0008-postgresql-not-dynamodb.md) | Recorded decision |
 | [ADR-0009: Neon (serverless PostgreSQL) instead of Aurora Serverless v2](0009-neon-instead-of-aurora.md) | Recorded decision |
 | [ADR-0010: Public watches with double opt-in, and CloudFront in front of the API](0010-public-watches-and-cdn.md) | Recorded decision; watches superseded by ADR-0011 |

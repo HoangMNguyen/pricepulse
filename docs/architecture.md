@@ -13,11 +13,10 @@
    (productId, priceGroup) — ~1,300, tagged `role: l2s` — over 3 worker threads).
    Every response is stored verbatim as `raw/<source>/<YYYY-MM-DD>/<HHMMSS>-<id>.json.gz` in the
    raw bucket. IKEA's discovery request is tagged `role: index` and skipped by `parse()`; its
-   last-chance pages are tagged `role: last_chance` and parsed like offer pages. With `IKEA_ZIP`
-   or `IKEA_STORES` set, IKEA's product pages are asked again once per store for stock, three
+   last-chance pages are tagged `role: last_chance` and parsed like offer pages. With
+   `IKEA_STORES` set, IKEA's product pages are asked again once per store for stock, three
    stores at a time; those responses are the exception to "verbatim": the payload's `stock`
-   keeps one delivery status per product and one status per product and store (see
-   [retailers.md](retailers.md)).
+   keeps one status per product and store (see [retailers.md](retailers.md)).
 3. **Process.** The S3 `ObjectCreated` event invokes `process`, which:
    - upserts the adapter's `source` row (`ensure_source`: code, name, base URL) and claims the key
      in `ingestion_run` (`ON CONFLICT ... WHERE status='failed' OR running past RUN_LEASE_S`) —
@@ -31,8 +30,8 @@
      observation and 90-day peak per product **older than the payload's `fetched_at`**, inserts
      `price_observation` rows (`ON CONFLICT DO NOTHING`), classifies alerts (`price_drop` fires
      when the price fell since the previous observation, sized against the peak), records them
-     in `alert`, rewrites the source's `product_stock` rows with the payload's stock per place
-     and counts them per place into `stock_place`,
+     in `alert`, rewrites the source's `product_stock` rows with the payload's stock per store
+     and counts them per store into `stock_place`,
      marks the run `succeeded` — all in one transaction;
    - refreshes `product_price_summary` concurrently and prunes partitions older than
      `RETENTION_MONTHS` (autocommit, outside the transaction but inside the same failure boundary:
@@ -63,10 +62,11 @@
    `/health` and `/v1/runs*` bypass the cache. Every listing read hits
    the materialized summary filtered on `is_current`; sort keys are index-served and pagination
    is a sort-bound keyset cursor. Product pages and history stay reachable for delisted items.
-   A listed deal carries its delivery status, the stock at the places asked for with
-   `stock=<place>` and how many stores have it, read from `product_stock` by primary key;
-   `stock=<place>` also keeps only the deals in stock at any of those places. A product
-   carries every place.
+   A listed deal carries the stock at the stores asked for with `stock=<store code>` and how
+   many stores have it, read from `product_stock` by primary key; `stock=<store code>` also
+   keeps only the deals in stock at any of those stores. A product carries every store.
+   Delivery is not stock: the pages say "Delivery" of a product the retailer sells online (no
+   `in_store_only` label), for a retailer that says which ones it does not (IKEA).
 
 ## Functions
 
@@ -131,11 +131,12 @@ Money uses `Decimal`/`NUMERIC`, with percentages rounded to one decimal place.
   they are not part of the materialized view or of `price_observation`. `subtitle` (since 0010)
   is the retailer's variant text (IKEA: design and measurements, `white, 14 1/8x27 1/2 "`), NULL
   when the retailer has none; it tells apart rows that share a name and is searched with it.
-- `product_stock` (since 0011) — what a retailer said about a product at a place, PK
-  `(product_id, place)`: `place` is `delivery` (home delivery; `place_name` is the ZIP code
-  asked about) or the retailer's store code (`place_name` is the store's name), `status` one of
-  `in_stock`, `low`, `limited`, `order`, `out`, `not_sold`, `note` the retailer's own sentence,
-  `checked_at` the payload's `fetched_at`. It mirrors the newest payload per source and keeps
+- `product_stock` (since 0011) — what a retailer said about a product at a place, which is a
+  store, PK `(product_id, place)`: `place` is the retailer's store code, `place_name` the
+  store's name, `status` one of `in_stock`, `low`, `order`, `out`, `not_sold`, `note` the
+  retailer's own sentence, `checked_at` the payload's `fetched_at`. Until 0013 a `delivery`
+  place held IKEA's delivery status for one ZIP code, with a `limited` status the check
+  constraint still admits. It mirrors the newest payload per source and keeps
   no history: each run upserts its own rows and then deletes the source's older ones, and a
   payload older than the source's newest succeeded run writes none. Every run therefore
   updates every row (about 169,000 with 62 stores), so the table's pages are left half empty
@@ -143,7 +144,7 @@ Money uses `Decimal`/`NUMERIC`, with percentages rounded to one decimal place.
   the table stays its size without waiting for a vacuum. Reads also count a row only for a
   current product and only when `checked_at` is not older than the product's latest
   observation, so a place without an answer in the last run is unknown rather than stale. A
-  place nobody asked about has no row. Only IKEA fills it, when stock places are configured.
+  place nobody asked about has no row. Only IKEA fills it, when stores are configured.
 - `stock_place` (since 0011) — per source the places of its latest stock, PK
   `(source_id, place)`, with the place's name and how many products are in stock there.
   Ingestion rewrites it from `product_stock` in the same transaction; the "In stock at"

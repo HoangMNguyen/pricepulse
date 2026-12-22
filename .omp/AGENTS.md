@@ -78,14 +78,16 @@ for packaging changes, read `scripts/build_lambda.sh`.
   sign-up and no write route (ADR 0011).
 - For retailer changes, read `docs/retailers.md`,
   ADR 0007, `src/pricepulse/sources/http.py`, `tests/unit/test_sources.py` and `tests/fixtures/`.
-- For IKEA stock per place (delivery to `IKEA_ZIP`, stock at `IKEA_STORES`, every US store in
+- For IKEA stock per store (`IKEA_STORES`, every US store in
   `infra/envs/dev/dev.auto.tfvars`): the stock stage in `src/pricepulse/sources/ikea.py`
   (parallel store passes, `STOCK_BUDGET_S` inside the scrape Lambda timeout), `replace_stock`
   in `src/pricepulse/db/repo.py`, `alembic/versions/0011_product_stock.py`,
   `_STOCK_IS_CURRENT` in `src/pricepulse/api/queries.py` and `src/pricepulse/domain/places.py`.
-  A place nobody asked about, or that went unanswered in the last run, is unknown: never show
+  A store nobody asked about, or that went unanswered in the last run, is unknown: never show
   or filter it as out of stock. A list never carries every store per product: only the
-  places asked for with `stock=`.
+  stores asked for with `stock=`. No ZIP code is sent to IKEA, so nothing is known about
+  delivery to an address: "Delivery" on the pages means the retailer sells the product online
+  (`Source.online_sale_known`, no `in_store_only` label; `row_to_dict` in `api/queries.py`).
 - For UI/filter/cache changes, read `docs/ui-design.md`, `src/pricepulse/api/queries.py`,
   `src/pricepulse/api/routes/dashboard.py`, `src/pricepulse/api/app.py`,
   `src/pricepulse/domain/sizes.py`, `infra/envs/dev/cdn.tf` and

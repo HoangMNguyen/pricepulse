@@ -33,15 +33,14 @@ non-commercial price tracking.
 - UNIQLO's per-SKU stock stage is the run's cost: ~6 minutes of a 15-minute `scrape` timeout,
   which caps the catalog this design can cover at roughly 5,000 pairs per retailer per run.
 
-## Amendment, 2026-12-20: IKEA stock per place
+## Amendment, 2026-12-20: IKEA stock per store
 
 The text above is the decision as first recorded. Its rules stand; this is what they now cover.
 
-- **The IKEA adapter may ask its product pages again, once per configured store.** With `zip`
-  and `store` in the request, the same search endpoint returns IKEA's home-delivery status for
-  that ZIP code and its stock at that store ([retailer notes](../retailers.md)). The search
-  host's `robots.txt` still allows everything, and the pause after each request and the retry
-  policy are unchanged.
+- **The IKEA adapter may ask its product pages again, once per configured store.** With
+  `store` in the request, the same search endpoint returns IKEA's stock at that store
+  ([retailer notes](../retailers.md)). The search host's `robots.txt` still allows
+  everything, and the pause after each request and the retry policy are unchanged.
 - **Every US store is asked, three at a time.** The first draft of this amendment capped the
   list at eight stores and recorded asking every US store as not light. The owner reversed
   that the same day: stock is only useful for the stores a visitor can reach, and those differ
@@ -52,9 +51,14 @@ The text above is the decision as first recorded. Its rules stand; this is what 
   it: at most 80 stores, three requests in flight, ten minutes for the whole stage, and
   stopping after three failed stores instead of retrying through the list.
 - **The stock responses are not stored.** A page is about 5 MB and a run fetches about 370 of
-  them, so the raw payload keeps one delivery status per product and one status per product
-  and store. The price pages are still stored whole.
-- **One more thing is stored per product and place:** IKEA's status and its sentence for it.
-  The ZIP code is one configured reference point, not a visitor's.
+  them, so the raw payload keeps one status per product and store. The price pages are still
+  stored whole.
+- **One more thing is stored per product and store:** IKEA's status and its sentence for it.
+- **No ZIP code is sent (since 2026-12-22).** For two days every store request also carried
+  one configured ZIP code, and IKEA's home-delivery status for it was kept per product. The
+  owner withdrew that: no specific ZIP code is to be looked up, and the site is to say only
+  whether delivery is available. Without a ZIP code IKEA says nothing about delivery, so
+  "available" means that IKEA sells the product online
+  ([retailer notes](../retailers.md), "IKEA delivery").
 - **`api.ingka.ikea.com` stays unused.** It answers for every store at once, with quantities,
   but its `robots.txt` disallows everything.
